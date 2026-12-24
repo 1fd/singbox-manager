@@ -4,6 +4,9 @@ name: Build and Release
 #   - push 到 main：自动编译 amd64 / arm64 静态二进制，并发布到对应版本（Cargo.toml 中的版本号）的 Release
 #   - push 形如 v0.2.0 的 tag：编译并发布到该 tag 的 Release
 #   - 手动在 Actions 页面运行（workflow_dispatch）
+#
+# 说明：本仓库启用了 SHA-256 对象格式，actions/checkout 目前无法拉取，
+#       因此构建前通过 GitHub API 的 tarball 接口下载源码压缩包再解压到工作区。
 on:
   push:
     branches: [main]
@@ -21,6 +24,8 @@ jobs:
   build:
     name: build linux-${{ matrix.arch }}
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -30,8 +35,26 @@ jobs:
           - target: aarch64-unknown-linux-musl
             arch: arm64
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Fetch source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/tarball/${GITHUB_SHA}" \
+            -o "${RUNNER_TEMP}/src.tar.gz"
+          tar -xzf "${RUNNER_TEMP}/src.tar.gz" -C "${GITHUB_WORKSPACE}" --strip-components=1
+          test -f Cargo.toml
+          test -f client/package.json
+          test -f install.sh
+          ls -la | head -20
+
+      - name: Read version
+        id: meta
+        run: |
+          VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version: ${VERSION}"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -98,9 +121,6 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
@@ -113,8 +133,7 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
           else
-            VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
-            TAG="v${VERSION}"
+            TAG="v${{ needs.build.outputs.version }}"
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "release tag: ${TAG}"
