@@ -1,0 +1,655 @@
+<script setup lang="ts">
+/**
+ * 节点：三种添加方式（订阅链接 / 粘贴分享链接 / 手动填写）+ 节点列表。
+ * 选中某个节点点「使用」即可切换当前出口，改动会自动保存并应用。
+ */
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import Button from 'primevue/button'
+import InputText from 'primevue/inputtext'
+import Textarea from 'primevue/textarea'
+import Icon from '@/components/Icon.vue'
+import NodeFieldsForm from '@/components/NodeFieldsForm.vue'
+import { getErrorMessage } from '@/api/errors'
+import { runtimeApi } from '@/api/runtime'
+import { useToast } from '@/composables/useToast'
+import {
+  addNodeToPolicy,
+  addSubscription,
+  applyAndWait,
+  buildManualExtra,
+  deleteNodeFromPolicy,
+  fetchPolicy,
+  importContent,
+  listSubscriptions,
+  nodeToManualForm,
+  refreshSubscription,
+  removeSubscription,
+  saveAndApply,
+  setCurrentNodeInPolicy,
+  updateNodeInPolicy,
+  validateManualForm,
+  type ManualForm,
+  type SubscriptionRow,
+} from '@/api/simple'
+import type { NodeItem, PolicyConfig } from '@/api/types'
+
+const toast = useToast()
+
+const policy = ref<PolicyConfig | null>(null)
+const subs = ref<SubscriptionRow[]>([])
+const loading = ref(false)
+const loaded = ref(false)
+const error = ref('')
+const acting = ref('')
+
+async function load(): Promise<void> {
+  loading.value = true
+  try {
+    policy.value = await fetchPolicy()
+    subs.value = await listSubscriptions(policy.value)
+    error.value = ''
+  } catch (e) {
+    error.value = getErrorMessage(e)
+  } finally {
+    loading.value = false
+    loaded.value = true
+  }
+}
+
+onMounted(() => void load())
+
+const proxyGroup = computed(() => policy.value?.groups.find((g) => g.tag === 'proxy') ?? null)
+const currentTag = computed(() => proxyGroup.value?.default || 'direct')
+
+const nodes = computed<NodeItem[]>(() =>
+  (policy.value?.nodes ?? []).filter(
+    (n) => !['direct', 'block'].includes(n.tag) && !['direct', 'block'].includes(n.type),
+  ),
+)
+
+const nodeSourceCounts = computed(() => {
+  const manual = nodes.value.filter((n) => !n.source).length
+  return { manual, sub: nodes.value.length - manual }
+})
+
+function sourceLabel(source?: string): string {
+  if (!source) return '手动'
+  return subs.value.find((s) => s.id === source)?.name ?? '订阅'
+}
+
+const addMethod = ref<'paste' | 'sub' | 'manual'>('paste')
+const addMethods = ['paste', 'sub', 'manual'] as const
+
+// Arrow keys move between the three add-method tabs, matching the WAI-ARIA
+// tabs pattern; Enter/Space activate the focused tab natively.
+function onSegKey(event: KeyboardEvent): void {
+  const idx = addMethods.indexOf(addMethod.value)
+  let next = idx
+  if (event.key === 'ArrowRight') next = (idx + 1) % addMethods.length
+  else if (event.key === 'ArrowLeft') next = (idx - 1 + addMethods.length) % addMethods.length
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = addMethods.length - 1
+  else return
+  event.preventDefault()
+  addMethod.value = addMethods[next]
+  void nextTick(() => document.getElementById(`tab-${addMethods[next]}`)?.focus())
+}
+
+/* ------------------------------ subscribe -------------------------------- */
+const subForm = reactive({ url: '', name: '' })
+const subBusy = ref(false)
+
+function defaultName(url: string): string {
+  try {
+    return new URL(url).hostname || '订阅'
+  } catch {
+    return '订阅'
+  }
+}
+
+async function addSub(): Promise<void> {
+  if (!subForm.url.trim()) {
+    toast.error('请填写订阅地址')
+    return
+  }
+  subBusy.value = true
+  try {
+    const res = await addSubscription(subForm.url, subForm.name || defaultName(subForm.url))
+    toast.success(`订阅已添加：${res.nodes} 个节点（新增 ${res.added}，更新 ${res.updated}）`)
+    subForm.url = ''
+    subForm.name = ''
+    await load()
+    await applyAfterChange('添加订阅')
+  } catch (e) {
+    toast.error(getErrorMessage(e))
+    await load()
+  } finally {
+    subBusy.value = false
+  }
+}
+
+async function refreshSub(s: SubscriptionRow): Promise<void> {
+  acting.value = `refresh:${s.id}`
+  try {
+    const res = await refreshSubscription(s.id)
+    toast.success(`${s.name}：${res.nodes} 个节点（新增 ${res.added}，更新 ${res.updated}）`)
+    await load()
+    await applyAfterChange('更新订阅')
+  } catch (e) {
+    toast.error(`更新失败：${getErrorMessage(e)}`)
+    await load()
+  } finally {
+    acting.value = ''
+  }
+}
+
+async function deleteSub(s: SubscriptionRow): Promise<void> {
+  if (!window.confirm(`删除订阅「${s.name}」及它导入的节点？`)) return
+  acting.value = `del:${s.id}`
+  try {
+    policy.value = await removeSubscription(s.id)
+    toast.success(`已删除订阅「${s.name}」`)
+    await load()
+    await applyAfterChange('删除订阅')
+  } catch (e) {
+    toast.error(`删除失败：${getErrorMessage(e)}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+/* -------------------------------- paste ---------------------------------- */
+const paste = reactive({ text: '', busy: false, result: '' })
+
+async function importPaste(): Promise<void> {
+  if (!paste.text.trim()) {
+    toast.error('请先粘贴节点链接或订阅内容')
+    return
+  }
+  paste.busy = true
+  paste.result = ''
+  try {
+    const res = await importContent(paste.text)
+    paste.result = `解析 ${res.parsed} 条：新增 ${res.added}、更新 ${res.updated}、跳过 ${res.skipped}、拒绝 ${res.rejected.length}`
+    toast.success(`已导入 ${res.added} 个节点`)
+    paste.text = ''
+    await load()
+    await applyAfterChange('导入节点')
+  } catch (e) {
+    toast.error(`导入失败：${getErrorMessage(e)}`)
+  } finally {
+    paste.busy = false
+  }
+}
+
+/* -------------------------------- manual --------------------------------- */
+function emptyManualForm(): ManualForm {
+  return {
+    type: 'vless',
+    tag: '',
+    server: '',
+    port: 443,
+    uuid: '',
+    password: '',
+    method: 'aes-256-gcm',
+    flow: '',
+    security: 'tls',
+    sni: '',
+    pbk: '',
+    sid: '',
+    fp: 'chrome',
+    transport: 'tcp',
+    path: '',
+    host: '',
+    serviceName: '',
+    username: '',
+  }
+}
+const manual = reactive<ManualForm>(emptyManualForm())
+const manualError = ref('')
+const manualBusy = ref(false)
+
+async function submitManual(): Promise<void> {
+  manualError.value = validateManualForm(manual)
+  if (manualError.value) return
+  if (!policy.value) return
+  manualBusy.value = true
+  try {
+    const extra = buildManualExtra(manual)
+    const next = addNodeToPolicy(policy.value, {
+      tag: manual.tag,
+      type: manual.type,
+      server: manual.server,
+      server_port: Number(manual.port) || 0,
+      extra,
+    })
+    const added = next.nodes.find(
+      (n) => !['direct', 'block'].includes(n.type) && !(policy.value?.nodes ?? []).some((o) => o.id === n.id),
+    )
+    const { policy: saved, outcome } = await saveAndApply(next, '手动添加节点')
+    policy.value = saved
+    toast.success(`节点已添加：${added?.tag ?? manual.tag}`)
+    if (!outcome.ok) toast.error(`已保存，但应用失败：${outcome.message}`)
+    manual.tag = ''
+    manual.server = ''
+    manual.uuid = ''
+    manual.password = ''
+    manual.pbk = ''
+    manual.sid = ''
+    await load()
+  } catch (e) {
+    toast.error(`添加失败：${getErrorMessage(e)}`)
+  } finally {
+    manualBusy.value = false
+  }
+}
+
+/* ------------------------------- edit node ------------------------------- */
+/** Protocol types the shared form knows how to rebuild; other outbound types
+ *  (wireguard, hysteria v1, …) can only be edited outside the panel. */
+const EDITABLE_TYPES = ['vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria2', 'tuic', 'socks', 'http']
+
+const editOpen = ref(false)
+const editId = ref<string | null>(null)
+const editNode = computed(() => (policy.value?.nodes ?? []).find((n) => n.id === editId.value) ?? null)
+const editForm = reactive<ManualForm>(emptyManualForm())
+const editError = ref('')
+const editBusy = ref(false)
+
+function openEdit(n: NodeItem): void {
+  if (!EDITABLE_TYPES.includes(n.type)) {
+    toast.info(`暂不支持在面板中修改 ${n.type} 类型节点，可删除后重新添加`)
+    return
+  }
+  editId.value = n.id
+  Object.assign(editForm, nodeToManualForm(n))
+  editError.value = ''
+  editOpen.value = true
+  void nextTick(() => document.getElementById('edit-tag')?.focus())
+}
+
+function closeEdit(): void {
+  if (editBusy.value) return
+  editOpen.value = false
+  editId.value = null
+  editError.value = ''
+}
+
+async function submitEdit(): Promise<void> {
+  if (!policy.value || !editNode.value) return
+  if (!editForm.tag.trim()) {
+    editError.value = '请填写节点名称'
+    return
+  }
+  editError.value = validateManualForm(editForm)
+  if (editError.value) return
+  editBusy.value = true
+  const targetId = editNode.value.id
+  try {
+    const next = updateNodeInPolicy(policy.value, targetId, {
+      tag: editForm.tag,
+      type: editForm.type,
+      server: editForm.server,
+      server_port: Number(editForm.port) || 0,
+      extra: buildManualExtra(editForm),
+    })
+    const savedTag = next.nodes.find((n) => n.id === targetId)?.tag ?? editForm.tag
+    const { policy: saved, outcome } = await saveAndApply(next, '修改节点')
+    policy.value = saved
+    editOpen.value = false
+    editId.value = null
+    editError.value = ''
+    toast.success(`节点已更新：${savedTag}`)
+    if (!outcome.ok) toast.error(`已保存，但应用失败：${outcome.message}`)
+    await load()
+  } catch (e) {
+    editError.value = getErrorMessage(e)
+    toast.error(`保存失败：${editError.value}`)
+  } finally {
+    editBusy.value = false
+  }
+}
+
+/* ------------------------------ node actions ----------------------------- */
+const delays = ref<Record<string, number | null | 'testing'>>({})
+
+async function testDelay(tag: string): Promise<void> {
+  delays.value = { ...delays.value, [tag]: 'testing' }
+  try {
+    const res = await runtimeApi.delay(tag)
+    delays.value = { ...delays.value, [tag]: res.delay }
+  } catch (e) {
+    delays.value = { ...delays.value, [tag]: null }
+    toast.error(`测速失败：${getErrorMessage(e)}`)
+  }
+}
+
+function delayLabel(tag: string): string {
+  const v = delays.value[tag]
+  if (v === 'testing') return '测速中…'
+  if (v === undefined) return '未测速'
+  if (v === null) return '超时'
+  return `${v} ms`
+}
+
+async function setCurrent(tag: string): Promise<void> {
+  if (!policy.value || tag === currentTag.value) return
+  acting.value = `use:${tag}`
+  try {
+    const next = setCurrentNodeInPolicy(policy.value, tag)
+    const { policy: saved, outcome } = await saveAndApply(next, '切换当前节点')
+    policy.value = saved
+    if (outcome.ok) toast.success(`当前节点已切换为 ${tag}`)
+    else toast.error(`已保存，但应用失败：${outcome.message}`)
+    await load()
+  } catch (e) {
+    toast.error(`切换失败：${getErrorMessage(e)}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+async function removeNode(n: NodeItem): Promise<void> {
+  if (!policy.value) return
+  if (!window.confirm(`删除节点「${n.tag}」？`)) return
+  acting.value = `del:${n.id}`
+  try {
+    const next = deleteNodeFromPolicy(policy.value, n.id)
+    const { policy: saved, outcome } = await saveAndApply(next, '删除节点')
+    policy.value = saved
+    if (outcome.ok) toast.success(`已删除节点 ${n.tag}`)
+    else toast.error(`已保存，但应用失败：${outcome.message}`)
+    await load()
+  } catch (e) {
+    toast.error(`删除失败：${getErrorMessage(e)}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+/** After a mutation was saved: apply it and surface kernel-side failures. */
+async function applyAfterChange(reason: string): Promise<void> {
+  try {
+    const outcome = await applyAndWait(reason)
+    if (!outcome.ok) toast.error(`已保存，但应用失败：${outcome.message}`)
+  } catch (e) {
+    toast.error(`已保存，但应用失败：${getErrorMessage(e)}`)
+  }
+}
+</script>
+
+<template>
+  <div>
+    <div class="page-head">
+      <div>
+        <h1>节点</h1>
+        <div class="sub">在列表里点「使用」切换当前节点；需要新节点时在下方添加</div>
+      </div>
+      <span class="spacer"></span>
+      <div class="page-meta">
+        <span class="page-chip"><span class="page-chip-k">当前节点</span><strong>{{ currentTag === 'direct' ? '直连' : currentTag }}</strong></span>
+      </div>
+      <Button class="btn btn-sm page-refresh" :loading="loading" :disabled="loading" @click="load">
+        <Icon v-if="!loading" name="refresh" :size="14" />
+        刷新
+      </Button>
+    </div>
+
+    <div v-if="error" class="alert error" role="alert" style="margin-bottom: 16px">{{ error }}</div>
+
+    <!-- 节点列表：页面主体，当前节点在最前（保持后端顺序），高亮显示 -->
+    <section class="panel" style="margin-bottom: 16px" :aria-busy="loading && !loaded">
+      <div class="panel-head">
+        <span class="panel-title">节点列表</span>
+        <span class="panel-sub">{{ nodes.length }} 个节点<span v-if="nodeSourceCounts.manual"> · 手动 {{ nodeSourceCounts.manual }}</span><span v-if="nodeSourceCounts.sub"> · 订阅 {{ nodeSourceCounts.sub }}</span></span>
+      </div>
+      <div v-if="loading && !loaded" class="node-list" aria-hidden="true">
+        <div v-for="i in 3" :key="i" class="node-row skeleton-row">
+          <div class="node-main">
+            <div class="node-text" style="display: grid; gap: 8px; width: 100%">
+              <span class="skeleton skeleton-line" style="width: 42%"></span>
+              <span class="skeleton skeleton-line" style="width: 70%; height: 10px"></span>
+            </div>
+          </div>
+          <div class="node-actions">
+            <span class="skeleton skeleton-line" style="width: 44px; height: 12px"></span>
+            <span class="skeleton skeleton-line" style="width: 120px; height: 28px; border-radius: 8px; margin-left: auto"></span>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="!nodes.length" class="empty">
+        还没有节点，请在下方「添加节点」粘贴分享链接、填写订阅地址或手动添加一个
+      </div>
+      <div v-else class="node-list">
+        <div v-for="n in nodes" :key="n.id" class="node-row" :class="{ current: n.tag === currentTag }">
+          <div class="node-main">
+            <div class="node-text">
+              <div class="node-title-row">
+                <span class="badge" :class="n.tag === currentTag ? 'ok' : 'info'">{{ n.type }}</span>
+                <span class="node-tag">{{ n.tag }}</span>
+                <span v-if="n.tag === currentTag" class="node-current-flag">当前</span>
+              </div>
+              <div class="node-endpoint mono">{{ n.server }}:{{ n.server_port }} · {{ sourceLabel(n.source) }}</div>
+            </div>
+          </div>
+          <div class="node-actions">
+            <span class="delay-label" :class="{ ok: typeof delays[n.tag] === 'number', bad: delays[n.tag] === null }">
+              {{ delayLabel(n.tag) }}
+            </span>
+            <Button
+              class="btn btn-sm"
+              label="测速"
+              :loading="delays[n.tag] === 'testing'"
+              :disabled="delays[n.tag] === 'testing'"
+              @click="testDelay(n.tag)"
+            />
+            <Button
+              class="btn btn-sm"
+              label="修改"
+              :disabled="!!acting"
+              @click="openEdit(n)"
+            />
+            <Button
+              class="btn btn-sm btn-primary"
+              :label="n.tag === currentTag ? '使用中' : '使用'"
+              :disabled="n.tag === currentTag || !!acting"
+              :loading="acting === `use:${n.tag}`"
+              @click="setCurrent(n.tag)"
+            />
+            <Button
+              class="btn btn-sm btn-danger"
+              label="删除"
+              :disabled="!!acting"
+              :loading="acting === `del:${n.id}`"
+              @click="removeNode(n)"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 添加节点：一次只展示一种方式，减少首屏噪音 -->
+    <section class="panel">
+      <div class="add-panel-head">
+        <span class="panel-title">添加节点</span>
+        <div class="seg" role="tablist" aria-label="添加节点方式" @keydown="onSegKey">
+          <button
+            id="tab-paste"
+            type="button"
+            role="tab"
+            class="seg-item"
+            :class="{ active: addMethod === 'paste' }"
+            aria-controls="panel-paste"
+            :aria-selected="addMethod === 'paste'"
+            :tabindex="addMethod === 'paste' ? 0 : -1"
+            @click="addMethod = 'paste'"
+          >
+            粘贴链接
+          </button>
+          <button
+            id="tab-sub"
+            type="button"
+            role="tab"
+            class="seg-item"
+            :class="{ active: addMethod === 'sub' }"
+            aria-controls="panel-sub"
+            :aria-selected="addMethod === 'sub'"
+            :tabindex="addMethod === 'sub' ? 0 : -1"
+            @click="addMethod = 'sub'"
+          >
+            订阅链接
+          </button>
+          <button
+            id="tab-manual"
+            type="button"
+            role="tab"
+            class="seg-item"
+            :class="{ active: addMethod === 'manual' }"
+            aria-controls="panel-manual"
+            :aria-selected="addMethod === 'manual'"
+            :tabindex="addMethod === 'manual' ? 0 : -1"
+            @click="addMethod = 'manual'"
+          >
+            手动添加
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="addMethod === 'paste'"
+        id="panel-paste"
+        class="seg-panel"
+        role="tabpanel"
+        aria-labelledby="tab-paste"
+      >
+        <div class="field">
+          <label class="field-label" for="paste-links">节点链接 / 订阅内容</label>
+          <Textarea
+            id="paste-links"
+            v-model="paste.text"
+            rows="6"
+            spellcheck="false"
+            placeholder="vless://… / vmess://… / trojan://… / ss://… 以及整段订阅内容，可一次粘贴多条"
+          />
+          <span class="field-hint">支持 vless / vmess / trojan / shadowsocks / hysteria2 / tuic 及订阅 base64、Clash YAML</span>
+        </div>
+        <div class="row" style="margin-top: 14px">
+          <Button
+            class="btn btn-primary"
+            label="导入"
+            :loading="paste.busy"
+            :disabled="paste.busy"
+            @click="importPaste"
+          />
+          <span v-if="paste.result" class="field-hint" role="status">{{ paste.result }}</span>
+        </div>
+      </div>
+
+      <div
+        v-else-if="addMethod === 'sub'"
+        id="panel-sub"
+        class="seg-panel"
+        role="tabpanel"
+        aria-labelledby="tab-sub"
+      >
+        <div class="form-grid">
+          <div class="field">
+            <label class="field-label" for="sub-url">订阅地址</label>
+            <InputText
+              id="sub-url"
+              v-model="subForm.url"
+              placeholder="https://example.com/subscribe?token=..."
+              spellcheck="false"
+            />
+          </div>
+          <div class="field">
+            <label class="field-label" for="sub-name">名称（可选）</label>
+            <InputText id="sub-name" v-model="subForm.name" placeholder="留空则使用域名" />
+          </div>
+        </div>
+        <div class="row" style="margin-top: 14px">
+          <Button
+            class="btn btn-primary"
+            label="添加并拉取"
+            :loading="subBusy"
+            :disabled="subBusy"
+            @click="addSub"
+          />
+          <span class="field-hint">自动拉取订阅里的全部节点，之后可在这里「更新」</span>
+        </div>
+        <div v-if="subs.length" class="sub-list">
+          <div v-for="s in subs" :key="s.id" class="sub-row">
+            <div class="sub-main">
+              <div class="sub-name">{{ s.name }}</div>
+              <div class="sub-meta mono">{{ s.owned }} 个节点 · {{ s.last_update ? '上次更新 ' + s.last_update : '尚未更新' }}</div>
+              <div v-if="s.last_error" class="field-error">{{ s.last_error }}</div>
+            </div>
+            <div class="row tight">
+              <Button
+                class="btn btn-sm"
+                label="更新"
+                :loading="acting === `refresh:${s.id}`"
+                :disabled="!!acting"
+                @click="refreshSub(s)"
+              />
+              <Button
+                class="btn btn-sm btn-danger"
+                label="删除"
+                :disabled="!!acting"
+                @click="deleteSub(s)"
+              />
+            </div>
+          </div>
+        </div>
+        <div v-else class="empty" style="padding: 20px 0 4px">还没有订阅</div>
+      </div>
+
+      <div v-else id="panel-manual" class="seg-panel" role="tabpanel" aria-labelledby="tab-manual">
+        <NodeFieldsForm :form="manual" id-prefix="manual" />
+        <div v-if="manualError" id="manual-error" class="field-error manual-note" role="alert">{{ manualError }}</div>
+        <div class="row" style="margin-top: 16px">
+          <Button
+            class="btn btn-primary"
+            label="添加节点"
+            :loading="manualBusy"
+            :disabled="manualBusy"
+            @click="submitManual"
+          />
+          <span class="field-hint">带 <span class="req">*</span> 的为必填；名称中的中文等字符会自动转换</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 修改节点：弹窗内直接编辑，保存后自动应用并重启内核 -->
+    <div v-if="editOpen" class="modal-backdrop" @click.self="closeEdit" @keydown.esc.stop="closeEdit">
+      <div
+        class="modal node-edit-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="edit-node-title"
+        :aria-busy="editBusy"
+      >
+        <div class="modal-head">
+          <div class="node-edit-head">
+            <div id="edit-node-title" class="panel-title">修改节点</div>
+            <p v-if="editNode">{{ editNode.tag }} · {{ editNode.type }} · {{ editNode.server }}:{{ editNode.server_port }}</p>
+          </div>
+          <span class="spacer"></span>
+          <button type="button" class="node-edit-x" aria-label="关闭修改节点" :disabled="editBusy" @click="closeEdit">×</button>
+        </div>
+        <div class="modal-body">
+          <div v-if="editNode?.source" class="alert node-edit-hint" style="margin-bottom: 14px">
+            该节点来自订阅「{{ sourceLabel(editNode.source) }}」，修改会在下次更新订阅时被覆盖。
+          </div>
+          <NodeFieldsForm :form="editForm" id-prefix="edit" />
+          <div v-if="editError" id="edit-node-error" class="field-error manual-note" role="alert">{{ editError }}</div>
+        </div>
+        <div class="modal-foot">
+          <span class="field-hint node-edit-foot-hint">保存后会自动应用并重启内核</span>
+          <Button class="btn" label="取消" :disabled="editBusy" @click="closeEdit" />
+          <Button class="btn btn-primary" label="保存并应用" :loading="editBusy" :disabled="editBusy" @click="submitEdit" />
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

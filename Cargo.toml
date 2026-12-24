@@ -1,0 +1,39 @@
+[package]
+name = "singbox-manager-rs"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.7"
+# Explicit features instead of "full": tokio's `parking_lot` feature pulls
+# parking_lot_core -> windows-link, which emits `raw-dylib` externs. On
+# x86_64-pc-windows-gnu those need GNU binutils (dlltool + as), which the
+# rustup MinGW component does not ship. Keeping the graph free of raw-dylib
+# makes the binary buildable with the rustup toolchain alone.
+tokio = { version = "=1.45.1", features = [
+    "fs", "io-std", "io-util", "macros", "net", "process",
+    "rt", "rt-multi-thread", "signal", "sync", "time",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+# Disable chrono's `clock` feature (winapi -> windows-link / raw-dylib).
+# `now` is sufficient for Utc::now(); `std` provides From<SystemTime> and
+# to_rfc3339(); `serde` keeps the API surface consistent.
+chrono = { version = "=0.4.45", default-features = false, features = ["std", "serde", "now"] }
+include_dir = "0.7"
+regex = "1"
+async-stream = "0.3"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+async-trait = "0.1"
+# Clash API client. `hyper` / `hyper-util` / `http-body-util` / `bytes` are
+# already in the graph as axum dependencies, so these are not new C deps.
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+# Pure-Rust YAML parser for Clash subscription files. `serde_yaml` would pull
+# `unsafe-libyaml` (C code), which needs a C compiler we do not have here.
+yaml-rust2 = "0.10"

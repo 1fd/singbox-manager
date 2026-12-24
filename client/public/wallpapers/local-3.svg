@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#050b1c"/>
+      <stop offset=".45" stop-color="#0c1c38"/>
+      <stop offset=".78" stop-color="#143a4c"/>
+      <stop offset="1" stop-color="#0a1a26"/>
+    </linearGradient>
+    <linearGradient id="aur1" x1="0" y1="0" x2="1" y2=".4">
+      <stop offset="0" stop-color="#3cf0c0" stop-opacity="0"/>
+      <stop offset=".35" stop-color="#4df0c8" stop-opacity=".75"/>
+      <stop offset=".7" stop-color="#3ccae0" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#6a7cff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="aur2" x1="0" y1="0" x2="1" y2=".5">
+      <stop offset="0" stop-color="#8a6bff" stop-opacity="0"/>
+      <stop offset=".45" stop-color="#9a7cff" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#3cf0c0" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-20%" y="-40%" width="140%" height="180%">
+      <feGaussianBlur stdDeviation="28"/>
+    </filter>
+    <filter id="softer" x="-20%" y="-40%" width="140%" height="180%">
+      <feGaussianBlur stdDeviation="48"/>
+    </filter>
+    <linearGradient id="snow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c9f3ff" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#1b3b4a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#night)"/>
+  <g fill="#ffffff">
+    <circle cx="120" cy="90" r="1.6" opacity=".8"/><circle cx="260" cy="160" r="1.2" opacity=".6"/>
+    <circle cx="420" cy="70" r="1.8" opacity=".85"/><circle cx="560" cy="220" r="1.2" opacity=".55"/>
+    <circle cx="700" cy="110" r="1.5" opacity=".7"/><circle cx="860" cy="60" r="1.3" opacity=".6"/>
+    <circle cx="1010" cy="180" r="1.7" opacity=".8"/><circle cx="1180" cy="90" r="1.2" opacity=".6"/>
+    <circle cx="1320" cy="210" r="1.5" opacity=".7"/><circle cx="1480" cy="80" r="1.9" opacity=".9"/>
+    <circle cx="1640" cy="190" r="1.2" opacity=".6"/><circle cx="1790" cy="120" r="1.6" opacity=".8"/>
+    <circle cx="190" cy="300" r="1.1" opacity=".5"/><circle cx="340" cy="420" r="1.3" opacity=".5"/>
+    <circle cx="900" cy="320" r="1.1" opacity=".5"/><circle cx="1560" cy="340" r="1.2" opacity=".55"/>
+    <circle cx="1720" cy="420" r="1" opacity=".45"/><circle cx="60" cy="460" r="1.2" opacity=".5"/>
+  </g>
+  <g filter="url(#softer)">
+    <path d="M-100 380 C 260 120, 620 420, 980 220 C 1320 40, 1600 300, 2020 140 L2020 420 C 1640 520, 1320 280, 980 460 C 620 640, 260 360, -100 600 Z" fill="url(#aur1)"/>
+    <path d="M120 520 C 460 300, 760 520, 1120 360 C 1460 210, 1740 420, 2020 320 L2020 560 C 1700 660, 1420 470, 1100 620 C 760 760, 440 560, 120 720 Z" fill="url(#aur2)" opacity=".8"/>
+  </g>
+  <g filter="url(#soft)" opacity=".75">
+    <path d="M240 300 C 520 180, 800 360, 1100 240 C 1340 150, 1560 300, 1820 220 L1820 300 C 1560 380, 1340 250, 1100 330 C 800 450, 520 280, 240 390 Z" fill="#5ff5d2" opacity=".55"/>
+  </g>
+  <path d="M0 860 L220 720 L400 800 L620 640 L820 790 L1040 680 L1260 810 L1480 690 L1700 800 L1920 720 L1920 1080 L0 1080 Z" fill="#0a1622"/>
+  <path d="M620 640 L700 700 L660 710 L760 760 L680 770 L820 790 L760 720 L740 700 Z" fill="url(#snow)" opacity=".55"/>
+  <path d="M1480 690 L1560 750 L1510 760 L1600 810 L1530 820 L1700 800 L1620 740 Z" fill="url(#snow)" opacity=".45"/>
+  <rect x="0" y="960" width="1920" height="120" fill="#050d16" opacity=".7"/>
+</svg>

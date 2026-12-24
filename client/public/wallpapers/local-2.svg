@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a2a5c"/>
+      <stop offset=".28" stop-color="#8a4a7a"/>
+      <stop offset=".52" stop-color="#e0726a"/>
+      <stop offset=".72" stop-color="#f6a65c"/>
+      <stop offset=".84" stop-color="#ffd08a"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fff3d0" stop-opacity="1"/>
+      <stop offset=".4" stop-color="#ffd98a" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#ffb066" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e58a66"/>
+      <stop offset=".18" stop-color="#9a5a78"/>
+      <stop offset=".5" stop-color="#3f3a66"/>
+      <stop offset="1" stop-color="#161a30"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe0a6" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#ffb070" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="cliff" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c1730"/>
+      <stop offset="1" stop-color="#0b0d1a"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <circle cx="1260" cy="700" r="460" fill="url(#sun)"/>
+  <circle cx="1260" cy="700" r="96" fill="#fff1cc" opacity=".95"/>
+  <rect x="0" y="700" width="1920" height="380" fill="url(#sea)"/>
+  <ellipse cx="1260" cy="760" rx="300" ry="46" fill="url(#glow)" opacity=".8"/>
+  <g fill="#ffe3b0" opacity=".5">
+    <rect x="1080" y="780" width="360" height="5" rx="2.5"/>
+    <rect x="1140" y="806" width="240" height="5" rx="2.5"/>
+    <rect x="1200" y="832" width="120" height="4" rx="2"/>
+    <rect x="1060" y="860" width="400" height="5" rx="2.5" opacity=".6"/>
+    <rect x="1120" y="892" width="280" height="4" rx="2" opacity=".5"/>
+    <rect x="1180" y="926" width="160" height="4" rx="2" opacity=".4"/>
+  </g>
+  <g fill="#2a2148" opacity=".55">
+    <path d="M0 720 Q240 690 520 730 T1080 720 L1920 740 L1920 780 L0 780 Z"/>
+    <path d="M0 820 Q300 790 640 830 T1360 820 L1920 840 L1920 880 L0 880 Z" opacity=".6"/>
+  </g>
+  <path d="M0 1080 L0 780 Q150 760 260 820 Q360 870 420 960 Q470 1030 520 1080 Z" fill="url(#cliff)"/>
+  <path d="M1920 1080 L1920 860 Q1780 880 1700 940 Q1640 990 1600 1080 Z" fill="url(#cliff)" opacity=".9"/>
+</svg>

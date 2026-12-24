@@ -1,0 +1,298 @@
+/* PrimeVue Aura overrides.
+   PrimeVue injects its component CSS at runtime (after the <link> sheets), so
+   every rule here is scoped under a class we control and written with enough
+   specificity to win regardless of injection order. The goal is that a
+   PrimeVue component and a hand-written one sit next to each other and read as
+   one product. */
+
+.p-component { font-family: inherit; }
+
+/* ======================================================================
+   Tabs: keep the existing `.tabs .tab` DOM contract (tests + styles) while
+   rendering PrimeVue's Tabs/TabList/Tab underneath.
+   ====================================================================== */
+.tabs.p-tabs {
+  display: block;
+  gap: 0;
+  border-bottom: none;
+  margin-bottom: 18px;
+}
+.tabs .p-tablist {
+  background: transparent;
+  border: 0;
+  position: relative;
+}
+.tabs .p-tablist-tab-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  background: transparent;
+  border-bottom: 1px solid var(--border);
+}
+.tabs .p-tablist-active-bar { display: none; }
+.tabs .p-tab {
+  position: relative;
+  margin-bottom: -1px;
+  padding: 9px 13px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+  transition: color .15s var(--ease), background .15s var(--ease), border-color .15s var(--ease);
+}
+.tabs .p-tab:hover { color: var(--text); background: var(--fill-1); }
+.tabs .p-tab:focus-visible { outline: none; box-shadow: var(--focus); }
+.tabs .p-tab.p-tab-active {
+  color: var(--accent);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+  background: linear-gradient(180deg, transparent, var(--accent-soft));
+}
+.tabs .p-tab .count { font-size: 11px; color: var(--faint); margin-left: 5px; font-weight: 400; }
+.tabs .p-tab.p-tab-active .count { color: var(--accent); opacity: .7; }
+
+/* ======================================================================
+   Dialog: used as the shell of the editor modal. Inner `.modal-head` /
+   `.modal-body` / `.modal-foot` markup stays the same so existing styles and
+   tests keep working; only the outer chrome comes from PrimeVue.
+   ====================================================================== */
+.p-dialog-mask {
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(3px);
+  padding: 20px;
+}
+.p-dialog.modal {
+  width: min(680px, 100%);
+  max-height: min(88vh, 900px);
+  overflow-y: auto;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 24px 60px -24px rgba(17, 24, 39, .40), 0 2px 8px rgba(17, 24, 39, .06);
+}
+.p-dialog.modal.wide { width: min(880px, 100%); }
+.p-dialog.modal .p-dialog-header,
+.p-dialog.modal .p-dialog-footer { display: none; }
+.p-dialog.modal .p-dialog-content {
+  padding: 0;
+  overflow: visible;
+  background: transparent;
+  color: inherit;
+}
+/* The dialog root carries the same shadow as the old `.modal` box; make sure
+   the inner sections do not add a second border or radius. */
+.p-dialog.modal .modal-head { border-radius: 16px 16px 0 0; }
+.p-dialog.modal .modal-foot { border-radius: 0 0 16px 16px; }
+
+/* ======================================================================
+   DataTable: match the panel's compact table typography and let `.table-wrap`
+   remain the horizontal-scroll container on phones.
+   ====================================================================== */
+.table-wrap .p-datatable { font-size: 13px; background: transparent; }
+.table-wrap .p-datatable .p-datatable-table-container { background: transparent; }
+.table-wrap .p-datatable .p-datatable-thead > tr > th {
+  background: var(--surface-2);
+  color: var(--faint);
+  font-weight: 600;
+  font-size: 11.5px;
+  letter-spacing: .03em;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.table-wrap .p-datatable .p-datatable-tbody > tr > td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 12.5px;
+  vertical-align: middle;
+  background: transparent;
+}
+.table-wrap .p-datatable .p-datatable-tbody > tr:last-child > td { border-bottom: none; }
+.table-wrap .p-datatable .p-datatable-tbody > tr.p-datatable-row-selected > td,
+.table-wrap .p-datatable .p-datatable-tbody > tr:hover > td { background: var(--surface-2); }
+.table-wrap .p-datatable .p-datatable-tbody > tr.p-datatable-striped-row { background: transparent; }
+.table-wrap .p-datatable .p-datatable-tbody > tr:nth-child(even) > td { background: transparent; }
+.table-wrap .p-datatable .p-datatable-tbody > tr:nth-child(even):hover > td { background: var(--surface-2); }
+.table-wrap .p-datatable .p-datatable-empty-message { padding: 0; border-bottom: none; }
+.table-wrap .p-datatable .p-datatable-empty-message .empty { padding: 32px 12px; }
+.table-wrap .p-datatable .p-sortable-column { cursor: pointer; }
+.table-wrap .p-datatable .p-sortable-column .p-sortable-column-icon { font-size: 11px; margin-left: 5px; color: var(--faint); }
+.table-wrap .p-datatable .p-sortable-column.p-highlight { color: var(--accent); background: var(--surface-2); }
+/* Action cells: the old `td.actions` rule right-aligns buttons; the DataTable
+   body slot wraps them in `<div class="actions">` instead. */
+.table-wrap .p-datatable td .actions { display: flex; justify-content: flex-end; gap: 6px; white-space: nowrap; }
+/* The old `table.fixed td { overflow: hidden }` clipped plain text cells; in
+   DataTable a cell's content sits in a slot, so long values get a block-level
+   ellipsis wrapper instead. */
+.table-wrap .p-datatable td .cell-ellipsis { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-wrap .p-datatable .p-datatable-tbody > tr > td.conn-cell { padding-top: 12px; padding-bottom: 12px; }
+
+/* `.table-wrap` stays the single horizontal-scroll container on phones; the
+   DataTable's own scroller must not introduce a second scrollbar. */
+.table-wrap .p-datatable .p-datatable-table-container { overflow: visible; }
+
+/* ======================================================================
+   Form controls: Button / InputText / Textarea / Password / Select.
+   PrimeVue's sheet is injected after this file, so every rule below is
+   prefixed with `html body` (plus the component class) to out-rank the theme
+   selectors such as `.p-inputtext:enabled:focus` (0,3,0).
+   ====================================================================== */
+
+/* Button keeps the panel's .btn look (styles.css carries the variants with a
+   `.btn.p-button` companion selector); only PrimeVue plumbing is neutralised. */
+html body .p-button.btn {
+  font-family: inherit;
+  line-height: normal;
+  outline-color: transparent;
+  transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease);
+}
+html body .p-button.btn:focus-visible { outline: none; box-shadow: var(--focus); }
+html body .p-button.btn:disabled { opacity: .48; cursor: not-allowed; }
+html body .p-button.btn .p-ink { background: rgba(24, 163, 186, .16); }
+
+/* Inputs / textareas (InputText, Textarea and Password's inner input share the
+   same 36px / 8px / focus-ring box as the hand-written inputs). */
+html body .p-inputtext,
+html body .p-textarea,
+html body .p-password .p-password-input {
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-family: inherit;
+  font-size: inherit;
+  outline: none;
+  box-shadow: none;
+  transition: border-color .15s var(--ease), box-shadow .15s var(--ease), background-color .15s var(--ease);
+}
+html body input.p-inputtext { height: 38px; line-height: 20px; font-size: 14px; }
+html body .p-inputtext:enabled:hover,
+html body .p-textarea:enabled:hover,
+html body .p-password .p-password-input:enabled:hover { border-color: var(--faint); }
+html body .p-inputtext:enabled:focus,
+html body .p-textarea:enabled:focus,
+html body .p-password .p-password-input:enabled:focus {
+  border-color: var(--accent-line);
+  box-shadow: var(--focus);
+  outline: none;
+}
+html body .p-inputtext:disabled,
+html body .p-textarea:disabled {
+  background: var(--surface-2);
+  color: var(--faint);
+  cursor: not-allowed;
+  opacity: 1;
+}
+html body .p-inputtext::placeholder,
+html body .p-textarea::placeholder { color: var(--faint); opacity: 1; }
+html body textarea.p-textarea {
+  resize: vertical;
+  min-height: 82px;
+  padding: 10px 12px;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.55;
+}
+html body textarea.p-textarea.code { min-height: 260px; }
+
+/* Password: wrapper + optional reveal icon */
+html body .p-password { display: inline-flex; flex-direction: column; width: 100%; }
+html body .p-password .p-password-input { width: 100%; }
+html body .p-password:has(.p-password-toggle-mask-icon) .p-password-input { padding-right: 38px; }
+html body .p-password .p-password-toggle-mask-icon {
+  right: 11px; width: 16px; height: 16px; margin-top: -8px; color: var(--faint);
+}
+html body .p-password .p-password-toggle-mask-icon:hover { color: var(--text); }
+
+/* Select: the same box as an input, with PrimeVue's dropdown chevron and a
+   portalled overlay styled like the panel's surfaces. */
+html body .p-select {
+  width: 100%;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: none;
+  font-size: inherit;
+  transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
+}
+html body .p-select:not(.p-disabled):hover { border-color: var(--faint); }
+html body .p-select:not(.p-disabled).p-focus {
+  border-color: var(--accent-line);
+  box-shadow: var(--focus);
+  outline: none;
+}
+html body .p-select .p-select-label {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 34px 0 12px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html body .p-select .p-select-label.p-placeholder { color: var(--faint); }
+html body .p-select .p-select-dropdown { width: 32px; color: var(--faint); }
+html body .p-select .p-select-dropdown svg { width: 12px; height: 12px; }
+html body .p-select-overlay {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  padding: 5px;
+  font-size: 14px;
+  color: var(--text);
+}
+html body .p-select-overlay .p-select-list { padding: 0; gap: 1px; }
+html body .p-select-overlay .p-select-option {
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: var(--text);
+  white-space: nowrap;
+}
+html body .p-select-overlay .p-select-option:not(.p-select-option-selected):not(.p-disabled):hover,
+html body .p-select-overlay .p-select-option:not(.p-select-option-selected):not(.p-disabled).p-focus {
+  background: var(--surface-2);
+  color: var(--text);
+}
+html body .p-select-overlay .p-select-option.p-select-option-selected {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+/* Runtime-nodes toolbar: sort / region selects stay compact and auto-width. */
+html body .p-select.node-sort {
+  flex: none;
+  width: auto;
+  min-width: 0;
+}
+html body .p-select.node-sort .p-select-label {
+  font-size: 12.5px;
+}
+
+/* Mobile: 44px controls for touch and 16px text so iOS Safari does not zoom
+   the page when a field receives focus. Same specificity as the rules above,
+   declared later so these win on small screens. */
+@media (max-width: 900px) {
+  html body input.p-inputtext,
+  html body .p-select,
+  html body .p-password .p-password-input { height: 44px; }
+  html body .p-select-overlay .p-select-option { padding: 12px 10px; }
+}
+@media (max-width: 700px) {
+  html body input.p-inputtext,
+  html body .p-select .p-select-label,
+  html body .p-password .p-password-input,
+  html body textarea.p-textarea { font-size: 16px; }
+}

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7d9b8"/>
+      <stop offset=".28" stop-color="#f0b98f"/>
+      <stop offset=".52" stop-color="#a8b9c9"/>
+      <stop offset=".78" stop-color="#5f8ea3"/>
+      <stop offset="1" stop-color="#2c566b"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".5" cy=".5" r=".5">
+      <stop offset="0" stop-color="#fff6e0" stop-opacity=".98"/>
+      <stop offset=".35" stop-color="#ffe2ae" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#ffd28a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7d9fb2"/>
+      <stop offset="1" stop-color="#4c7389"/>
+    </linearGradient>
+    <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#41657c"/>
+      <stop offset="1" stop-color="#2a4a5e"/>
+    </linearGradient>
+    <linearGradient id="m3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e3a4c"/>
+      <stop offset="1" stop-color="#122634"/>
+    </linearGradient>
+    <linearGradient id="mist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#ffffff" stop-opacity=".34"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#sky)"/>
+  <circle cx="1380" cy="330" r="420" fill="url(#sun)"/>
+  <circle cx="1380" cy="330" r="92" fill="#fff4dc" opacity=".92"/>
+  <path d="M0 640 L180 560 L330 600 L520 470 L700 590 L880 520 L1080 620 L1260 540 L1460 610 L1660 520 L1920 600 L1920 1080 L0 1080 Z" fill="url(#m1)" opacity=".85"/>
+  <rect x="0" y="590" width="1920" height="180" fill="url(#mist)"/>
+  <path d="M0 740 L200 660 L400 710 L620 600 L820 700 L1020 640 L1240 730 L1460 650 L1700 720 L1920 660 L1920 1080 L0 1080 Z" fill="url(#m2)" opacity=".92"/>
+  <rect x="0" y="700" width="1920" height="170" fill="url(#mist)" opacity=".8"/>
+  <path d="M0 850 L260 760 L480 820 L740 730 L960 830 L1200 760 L1440 850 L1700 770 L1920 840 L1920 1080 L0 1080 Z" fill="url(#m3)"/>
+  <rect x="0" y="930" width="1920" height="150" fill="#0d1c28" opacity=".55"/>
+</svg>

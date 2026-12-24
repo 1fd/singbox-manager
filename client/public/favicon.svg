@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <style>
+    .ink { fill: none; stroke: #111; stroke-width: 2.2; stroke-linejoin: round; stroke-linecap: round; }
+    .thin { stroke-width: 2; }
+    @media (prefers-color-scheme: dark) { .ink { stroke: #fff; } }
+  </style>
+  <!-- Hollow rounded frame + hollow isometric box: black on light, white on dark. -->
+  <rect class="ink" x="2.6" y="2.6" width="26.8" height="26.8" rx="8.4" />
+  <path class="ink thin" d="M16 7.4 23.4 11.7v8.6L16 24.6 8.6 20.3v-8.6Z" />
+  <path class="ink thin" d="M8.6 11.7 16 16l7.4-4.3M16 16v8.6" />
+</svg>

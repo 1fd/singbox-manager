@@ -1,0 +1,27 @@
+/target/
+/client/node_modules/
+/client/dist/
+/web/dist/assets/
+/data/
+.env
+*.log
+# UI audit artefacts (scripts/ui-audit*.mjs, ui-flow-test.mjs, measure-table.mjs)
+/.ui-audit/
+/.ui-audit-profile*/
+/.ui-resp-profile*/
+/.flow-profile*/
+/.measure-profile*/
+/.measure-mobile-profile*/
+/.shot-brand-profile*/
+/.check-switch-profile*/
+.smoke-sub.yaml
+.smoke-cookies
+.chk*
+.DS_Store
+Thumbs.db
+/.ui-*/
+/.tmp-*
+/.t4*
+/pol.json
+/probe.json
+/design-preview/
