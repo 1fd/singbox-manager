@@ -483,11 +483,15 @@ const LATENCY_INTERVALS = [
 /** Delay before a single click refreshes, so a double click can cancel it. */
 const LATENCY_CLICK_DELAY = 220
 const MAX_LATENCY_TARGETS = 8
-const DEFAULT_LATENCY_TIMEOUT = 3000
+const DEFAULT_LATENCY_TIMEOUT = 5000
 /** Default auto-refresh interval (seconds): 5 s keeps probe load low. */
 const LATENCY_DEFAULT_INTERVAL = 5
-/** Abort a stuck probe round on the client so auto refresh can recover. */
-const LATENCY_REQUEST_TIMEOUT = 12000
+/**
+ * Abort a stuck probe round on the client so auto refresh can recover.
+ * Must exceed the server's worst case: 5 s probe timeout + one 3 s retry,
+ * times two waves because proxied targets share two concurrency slots.
+ */
+const LATENCY_REQUEST_TIMEOUT = 20000
 
 const latencyBlock = ref<LatencyBlock | null>(null)
 const latencyTargets = ref<LatencyTarget[]>([])
@@ -526,11 +530,27 @@ function latencyTone(v: number | null): string {
   return 'slow'
 }
 
+/**
+ * sing-box answers 504 when its own probe deadline expires; 503 means the
+ * dial/HTTP attempt failed outright. Only the former is "slow", so the strip
+ * labels it 超时 instead of lumping both under 失败.
+ */
+function latencyIsTimeout(item: LatencyItem): boolean {
+  // Careful: a 503 body echoes the probe URL (`...&timeout=3000`), so a bare
+  // /timeout/ match would label every dial failure as a timeout too.
+  return !!item.error && /504|gateway timeout|timed out|clash api \w+ timeout/i.test(item.error)
+}
+
 function latencyTitle(item: LatencyItem): string {
   const via = item.via === 'direct' ? '直连' : '经代理'
   const head = `${item.label} · ${via} · ${item.url}`
   if (item.value === null) {
-    return item.error ? `${head}\n测速失败：${item.error}` : `${head}\n尚未测速`
+    if (!item.error) return `${head}\n尚未测速`
+    if (latencyIsTimeout(item)) {
+      const secs = Math.round((item.timeout_ms || DEFAULT_LATENCY_TIMEOUT) / 100) / 10
+      return `${head}\n测速超时：${secs} 秒内未完成（节点慢或抖动）\n${item.error}`
+    }
+    return `${head}\n测速失败：${item.error}`
   }
   if (item.value < 150) return `${head}\n延迟 ${item.value} ms · 快`
   if (item.value < 400) return `${head}\n延迟 ${item.value} ms · 正常`
@@ -538,7 +558,10 @@ function latencyTitle(item: LatencyItem): string {
 }
 
 function latencyWord(item: LatencyItem): string {
-  if (item.value === null) return item.error ? '失败' : '未测'
+  if (item.value === null) {
+    if (!item.error) return '未测'
+    return latencyIsTimeout(item) ? '超时' : '失败'
+  }
   const tone = latencyTone(item.value)
   if (tone === 'fast') return '快'
   if (tone === 'good') return '正常'
@@ -549,9 +572,11 @@ function latencyWord(item: LatencyItem): string {
 const latencyOverall = computed(() => {
   const vals = latency.value.map((x) => x.value).filter((v): v is number => v !== null)
   if (!vals.length) {
+    const allTimeout =
+      latency.value.length > 0 && latency.value.every((x) => latencyIsTimeout(x))
     return {
       tone: 'unknown',
-      label: latency.value.length ? '测速失败' : '尚未测速',
+      label: latency.value.length ? (allTimeout ? '测速超时' : '测速失败') : '尚未测速',
     }
   }
   const avg = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)
@@ -1320,7 +1345,7 @@ async function saveLatencyEditor(): Promise<void> {
               :id="`latency-timeout-${i}`"
               :aria-label="`第 ${i + 1} 项超时`"
               inputmode="numeric"
-              placeholder="3000"
+              placeholder="5000"
             />
             <button
               type="button"

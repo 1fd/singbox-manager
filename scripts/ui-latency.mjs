@@ -197,7 +197,7 @@ try {
       addDisabled: [...m.querySelectorAll('button')].find((b) => b.textContent.includes('添加测速项'))?.disabled ?? null,
     };
   })()`)
-  check('双击延迟面板打开自定义弹窗并预填 4 项', dlg0.title === '自定义测速项' && dlg0.rows === 4 && dlg0.firstLabel === '百度' && dlg0.firstUrl === 'https://www.baidu.com' && dlg0.firstTimeout === '3000' && dlg0.addDisabled === false, JSON.stringify(dlg0))
+  check('双击延迟面板打开自定义弹窗并预填 4 项', dlg0.title === '自定义测速项' && dlg0.rows === 4 && dlg0.firstLabel === '百度' && dlg0.firstUrl === 'https://www.baidu.com' && dlg0.firstTimeout === '5000' && dlg0.addDisabled === false, JSON.stringify(dlg0))
   await shot('02-latency-dialog')
 
   /* --------------------------- 7. 表单校验 --------------------------- */

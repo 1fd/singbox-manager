@@ -21,6 +21,19 @@ use tokio::net::TcpStream;
 const HISTORY_CAP: usize = 120;
 const DOMAIN_CAP: usize = 2000;
 const SEEN_CAP: usize = 20_000;
+/// Default client-side deadline for ordinary Clash API calls.
+const API_TIMEOUT: Duration = Duration::from_secs(5);
+/// Extra time on top of a probe's own `timeout_ms`, so sing-box's 504 answer
+/// arrives before our HTTP deadline fires.
+const PROBE_GRACE: Duration = Duration::from_millis(2000);
+/// Pause before the single retry of a timed-out probe.
+const PROBE_RETRY_DELAY: Duration = Duration::from_millis(200);
+/// The retry never waits longer than this, which bounds one target's worst
+/// case at timeout + 0.2 s + 3 s instead of doubling the full timeout.
+const PROBE_RETRY_CAP_MS: u64 = 3000;
+/// Proxied targets are probed at most this many at a time: they all share one
+/// node, and firing every handshake at once only adds queueing delay.
+const MAX_CONCURRENT_PROXY_PROBES: usize = 2;
 
 /// Join a small fixed-size set of futures without pulling in `futures-util`.
 /// All probes share the same timeout, so order is preserved by polling the
@@ -127,6 +140,20 @@ impl ClashClient {
         method: &str,
         path: &str,
     ) -> Result<(StatusCode, hyper::body::Incoming), String> {
+        self.open_with_budget(method, path, API_TIMEOUT).await
+    }
+
+    /// `budget` bounds the wait for the response headers. Delay probes pass
+    /// their own timeout plus a grace period: sing-box holds the request for
+    /// up to `timeout` ms and then answers 504, so a fixed 5 s deadline would
+    /// race with a 5 s probe and turn a real 504 into "clash api request
+    /// timeout".
+    async fn open_with_budget(
+        &self,
+        method: &str,
+        path: &str,
+        budget: Duration,
+    ) -> Result<(StatusCode, hyper::body::Incoming), String> {
         let stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&self.addr))
             .await
             .map_err(|_| "clash api connect timeout".to_string())?
@@ -151,7 +178,7 @@ impl ClashClient {
             .body(Empty::<Bytes>::new())
             .map_err(|e| e.to_string())?;
 
-        let resp = tokio::time::timeout(Duration::from_secs(5), sender.send_request(req))
+        let resp = tokio::time::timeout(budget, sender.send_request(req))
             .await
             .map_err(|_| "clash api request timeout".to_string())?
             .map_err(|e| format!("clash api request failed: {e}"))?;
@@ -174,13 +201,22 @@ impl ClashClient {
     }
 
     async fn send(&self, method: &str, path: &str) -> Result<Value, String> {
-        let (status, mut body) = self.open(method, path).await?;
+        self.send_with_budget(method, path, API_TIMEOUT).await
+    }
+
+    async fn send_with_budget(
+        &self,
+        method: &str,
+        path: &str,
+        budget: Duration,
+    ) -> Result<Value, String> {
+        let (status, mut body) = self.open_with_budget(method, path, budget).await?;
         if status == StatusCode::NO_CONTENT {
             return Ok(Value::Null);
         }
         // Bound the body read too: a streaming endpoint would otherwise pin
         // this request forever.
-        let bytes = tokio::time::timeout(Duration::from_secs(5), body.collect())
+        let bytes = tokio::time::timeout(budget, body.collect())
             .await
             .map_err(|_| "clash api body timeout".to_string())?
             .map_err(|e| format!("clash api body error: {e}"))?
@@ -256,7 +292,10 @@ impl ClashClient {
             pct(name),
             pct(url)
         );
-        let v = self.send("GET", &path).await?;
+        // sing-box answers only when the probe finishes or its own deadline
+        // expires, so the HTTP budget must outlive `timeout_ms`.
+        let budget = Duration::from_millis(timeout_ms) + PROBE_GRACE;
+        let v = self.send_with_budget("GET", &path, budget).await?;
         v.get("delay")
             .and_then(|d| d.as_u64())
             .ok_or_else(|| "delay response missing field".to_string())
@@ -270,6 +309,49 @@ impl ClashClient {
 
     pub async fn close_all(&self) -> Result<(), String> {
         self.send("DELETE", "/connections").await.map(|_| ())
+    }
+}
+
+/// True when a probe failure is a deadline miss rather than a refusal: the
+/// Clash API answered `504 Gateway Timeout` (`{"message":"Timeout"}` from
+/// sing-box's `context.WithTimeout`) or our own HTTP budget ran out. A 503
+/// (`An error occurred in the delay test`) is a dial/HTTP error and is not
+/// retried — it fails in milliseconds and would fail again the same way.
+pub fn is_timeout_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    // sing-box's 504 body says {"message":"Timeout"}; 503 bodies carry the
+    // probe URL instead — including its `timeout=3000` query — so a bare
+    // "timeout" match would misclassify every 503 as a timeout.
+    if lower.contains("504") || lower.contains("gateway timeout") || lower.contains("timed out") {
+        return true;
+    }
+    // Our own HTTP budget messages.
+    lower.contains("clash api request timeout")
+        || lower.contains("clash api body timeout")
+        || lower.contains("clash api connect timeout")
+}
+
+/// Probe one target, giving a timed-out attempt exactly one more chance. The
+/// retry is capped at `PROBE_RETRY_CAP_MS` so a dead node cannot stretch the
+/// round by another full timeout; if the retry fails too, the original error
+/// (which names the configured timeout) is reported.
+async fn delay_with_retry(
+    client: &ClashClient,
+    target: &str,
+    url: &str,
+    timeout_ms: u64,
+) -> Result<u64, String> {
+    match client.delay(target, url, timeout_ms).await {
+        Ok(ms) => Ok(ms),
+        Err(first) if is_timeout_error(&first) => {
+            tokio::time::sleep(PROBE_RETRY_DELAY).await;
+            let retry_ms = timeout_ms.min(PROBE_RETRY_CAP_MS);
+            match client.delay(target, url, retry_ms).await {
+                Ok(ms) => Ok(ms),
+                Err(_) => Err(first),
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -590,10 +672,15 @@ impl Runtime {
         value
     }
 
-    /// One probe round: every target runs concurrently, `via == "direct"`
-    /// through the built-in `direct` outbound and `via == "proxy"` through the
-    /// policy's default outbound. Each target has its own timeout, so a single
+    /// One probe round: targets run concurrently, `via == "direct"` through the
+    /// built-in `direct` outbound and `via == "proxy"` through the policy's
+    /// default outbound. Each target has its own timeout, so a single
     /// unreachable site costs at most its own timeout.
+    ///
+    /// Two guard rails keep a slow node from painting the strip red: proxied
+    /// targets share at most `MAX_CONCURRENT_PROXY_PROBES` slots, and a probe
+    /// that times out (sing-box 504) is retried once — the handshake through a
+    /// flaky tunnel is bimodal, so a second attempt usually lands in 0.5–1.5 s.
     async fn probe_latency(
         &self,
         default_outbound: &str,
@@ -605,19 +692,29 @@ impl Runtime {
         if targets.is_empty() {
             return Value::Null;
         }
+        let proxy_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_PROXY_PROBES));
         let futures = targets
             .iter()
             .map(|t| {
-                let target = if t.via == crate::latency::VIA_DIRECT {
-                    "direct".to_string()
-                } else {
+                let proxied = t.via != crate::latency::VIA_DIRECT;
+                let target = if proxied {
                     default_outbound.trim().to_string()
+                } else {
+                    "direct".to_string()
                 };
+                let slots = proxy_slots.clone();
                 async move {
                     let (value, error) = if target.is_empty() {
                         (Value::Null, Some("没有可用的出站".to_string()))
                     } else {
-                        match self.client.delay(&target, &t.url, t.timeout_ms).await {
+                        // Held across the probe; dropped (releasing the slot)
+                        // when this target finishes.
+                        let _permit = if proxied {
+                            slots.acquire().await.ok()
+                        } else {
+                            None
+                        };
+                        match delay_with_retry(&self.client, &target, &t.url, t.timeout_ms).await {
                             Ok(ms) => (json!(ms), None),
                             Err(e) => (Value::Null, Some(e.chars().take(140).collect::<String>())),
                         }
@@ -1048,6 +1145,23 @@ mod tests {
             let b = w[1]["download"].as_u64().unwrap_or(0) + w[1]["upload"].as_u64().unwrap_or(0);
             a >= b
         }));
+    }
+
+    #[test]
+    fn timeout_errors_are_recognised_and_dial_errors_are_not() {
+        use super::is_timeout_error;
+        // Real sing-box answers seen in production.
+        assert!(is_timeout_error(
+            "clash api /proxies/proxy/delay?url=https%3A%2F%2Fgithub.com&timeout=3000 -> 504 Gateway Timeout: {\"message\":\"Timeout\"}"
+        ));
+        assert!(is_timeout_error("clash api request timeout"));
+        assert!(is_timeout_error("operation timed out"));
+        // 503 is a dial/HTTP error: retrying would just burn another timeout.
+        assert!(!is_timeout_error(
+            "clash api /proxies/proxy/delay?url=https%3A%2F%2Fwww.baidu.com&timeout=3000 -> 503 Service Unavailable: {\"message\":\"An error occurred in the delay test\"}"
+        ));
+        assert!(!is_timeout_error("clash api request failed: connection closed"));
+        assert!(!is_timeout_error("delay response missing field"));
     }
 
     #[test]

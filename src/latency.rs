@@ -12,7 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 pub const MAX_TARGETS: usize = 8;
-pub const DEFAULT_TIMEOUT_MS: u64 = 3000;
+/// sing-box's Clash API answers 504 as soon as this deadline expires, and a
+/// proxied HTTPS handshake through a slow node regularly takes 1–3 s. 3 s cut
+/// real successes off; 5 s leaves headroom without hiding a dead node.
+pub const DEFAULT_TIMEOUT_MS: u64 = 5000;
+/// Default shipped before 0.2.1; files still carrying it are migrated to the
+/// new default on load (see `migrate_legacy_timeouts`).
+pub const LEGACY_DEFAULT_TIMEOUT_MS: u64 = 3000;
 pub const MIN_TIMEOUT_MS: u64 = 500;
 pub const MAX_TIMEOUT_MS: u64 = 10_000;
 pub const VIA_DIRECT: &str = "direct";
@@ -132,6 +138,24 @@ fn normalize(list: Vec<Target>) -> Result<Vec<Target>, String> {
     Ok(out)
 }
 
+/// Lift targets still on the old 3 s default to the new 5 s default. Any
+/// other explicit value (including 500–2999) is a deliberate user choice and
+/// is left untouched. Returns the migrated list and whether anything changed.
+fn migrate_legacy_timeouts(list: Vec<Target>) -> (Vec<Target>, bool) {
+    let mut changed = false;
+    let out = list
+        .into_iter()
+        .map(|mut t| {
+            if t.timeout_ms == LEGACY_DEFAULT_TIMEOUT_MS {
+                t.timeout_ms = DEFAULT_TIMEOUT_MS;
+                changed = true;
+            }
+            t
+        })
+        .collect();
+    (out, changed)
+}
+
 #[derive(Serialize, Deserialize)]
 struct File {
     #[serde(default)]
@@ -146,15 +170,24 @@ pub struct Store {
 impl Store {
     pub fn open(dir: &Path) -> Arc<Self> {
         let path = dir.join("latency.json");
-        let targets = std::fs::read_to_string(&path)
+        let loaded = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| serde_json::from_str::<File>(&s).ok())
-            .and_then(|f| normalize(f.targets).ok())
-            .unwrap_or_else(defaults);
-        Arc::new(Self {
+            .and_then(|f| normalize(f.targets).ok());
+        let (targets, migrated) = match loaded {
+            Some(list) => migrate_legacy_timeouts(list),
+            None => (defaults(), false),
+        };
+        let store = Arc::new(Self {
             path,
             inner: RwLock::new(targets),
-        })
+        });
+        if migrated {
+            // Best effort: the in-memory list is already correct, so a
+            // read-only data dir only means the bump is repeated next boot.
+            let _ = store.persist(&store.targets());
+        }
+        store
     }
 
     pub fn targets(&self) -> Vec<Target> {
@@ -201,6 +234,28 @@ mod tests {
         let baidu = list.iter().find(|t| t.key == "baidu").unwrap();
         assert_eq!(baidu.via, VIA_DIRECT);
         assert!(list.iter().filter(|t| t.key != "baidu").all(|t| t.via == VIA_PROXY));
+    }
+
+    #[test]
+    fn defaults_use_the_five_second_timeout() {
+        assert!(defaults().iter().all(|t| t.timeout_ms == DEFAULT_TIMEOUT_MS));
+        assert_eq!(DEFAULT_TIMEOUT_MS, 5000);
+    }
+
+    #[test]
+    fn legacy_default_timeout_is_lifted_but_explicit_values_stay() {
+        let mut list = defaults();
+        list[0].timeout_ms = LEGACY_DEFAULT_TIMEOUT_MS;
+        list[1].timeout_ms = 8000;
+        list[2].timeout_ms = 1500;
+        let (out, changed) = migrate_legacy_timeouts(list);
+        assert!(changed);
+        assert_eq!(out[0].timeout_ms, DEFAULT_TIMEOUT_MS);
+        assert_eq!(out[1].timeout_ms, 8000);
+        assert_eq!(out[2].timeout_ms, 1500);
+        // A list already on the new default is not rewritten.
+        let (_, again) = migrate_legacy_timeouts(out);
+        assert!(!again);
     }
 
     #[test]
