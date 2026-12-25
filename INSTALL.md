@@ -278,6 +278,19 @@ curl -fsS http://127.0.0.1:2333/health
 3. 等待 Actions 完成，Release 自动发布；
 4. 已安装的机器执行 `sudo bash install.sh upgrade` 即可升级。
 
+### 6.5 一键发布并部署到 T4（脚本）
+
+仓库自带 `scripts/deploy.sh`，把「提交 → 推送 → 等 Actions 编译 → 升级 T4 → 校验」合成一条命令：
+
+```bash
+GITHUB_TOKEN=ghp_xxx T4_PASS=你的T4密码 bash scripts/deploy.sh -m "fix: 说明"
+```
+
+- 不设 `GITHUB_TOKEN` 时匿名调用 API（公开仓库只读，可能被限流）；不设 `T4_PASS` 时尝试 ssh / plink 免密。
+- `--no-commit`：工作区已提交，只推送并等编译；`--no-t4`：只编译不升级 T4；`--version v0.2.2`：跳过编译，直接把 T4 升级到指定 Release。
+- 脚本会把 `client/package.json` 的版本号同步为 `Cargo.toml` 的版本；`T4_HOST` / `T4_USER` / `T4_PORT` 可覆盖默认的 `192.168.101.200` / `root` / `22`。
+- T4 上通过 `curl raw.githubusercontent.com/.../install.sh | bash -s -- upgrade` 升级，拉不到时自动改用 `pscp` 上传本地 `install.sh`；结束会校验服务 `active`、`/health` 200 与 `.version`。
+
 ---
 
 ## 7. 从源码构建
