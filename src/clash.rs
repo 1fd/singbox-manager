@@ -490,15 +490,18 @@ impl Runtime {
         };
 
         let mut count = 0u64;
-        let mut up_total = 0u64;
-        let mut down_total = 0u64;
+        // Sum over flows that are still open. Only a fallback: a closed flow
+        // drops out of this sum, so it under-reports (often to 0) while
+        // traffic is flowing.
+        let mut open_up = 0u64;
+        let mut open_down = 0u64;
         let mut new_domains: Vec<(String, String, bool)> = Vec::new();
 
         if let Some(items) = conns.get("connections").and_then(|v| v.as_array()) {
             count = items.len() as u64;
             for c in items {
-                up_total += c.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
-                down_total += c.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
+                open_up += c.get("upload").and_then(|v| v.as_u64()).unwrap_or(0);
+                open_down += c.get("download").and_then(|v| v.as_u64()).unwrap_or(0);
 
                 let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let host = c
@@ -523,18 +526,22 @@ impl Runtime {
             }
         }
 
+        // `uploadTotal` / `downloadTotal` are sing-box's cumulative counters
+        // over every flow since the kernel started, closed ones included, so a
+        // delta between two polls is the real throughput. Older kernels that
+        // omit them fall back to the open-flow sum.
+        let (up_total, down_total, cumulative) = match (
+            conns.get("uploadTotal").and_then(|v| v.as_u64()),
+            conns.get("downloadTotal").and_then(|v| v.as_u64()),
+        ) {
+            (Some(u), Some(d)) => (u, d, true),
+            _ => (open_up, open_down, false),
+        };
+
         let (up_rate, down_rate) = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             let now = Instant::now();
-            let rates = match g.last {
-                Some((at, pu, pd)) => {
-                    let secs = now.duration_since(at).as_secs_f64().max(0.001);
-                    let du = up_total.saturating_sub(pu) as f64 / secs;
-                    let dd = down_total.saturating_sub(pd) as f64 / secs;
-                    (du as u64, dd as u64)
-                }
-                None => (0, 0),
-            };
+            let rates = traffic_rate(g.last, now, up_total, down_total, cumulative);
             g.last = Some((now, up_total, down_total));
             rates
         };
@@ -918,6 +925,41 @@ impl Runtime {
     }
 }
 
+/// Bytes-per-second between two polls of the aggregate traffic counters.
+///
+/// `cumulative` is true for sing-box's kernel-wide `uploadTotal` /
+/// `downloadTotal`: those only ever grow until the kernel restarts, so a
+/// decrease means a restart and the new value is the whole delta. When the
+/// totals are missing we fall back to the sum over open flows, where a
+/// decrease is just a flow closing and must clamp to zero.
+fn traffic_rate(
+    prev: Option<(Instant, u64, u64)>,
+    now: Instant,
+    up: u64,
+    down: u64,
+    cumulative: bool,
+) -> (u64, u64) {
+    match prev {
+        Some((at, pu, pd)) => {
+            let secs = now.duration_since(at).as_secs_f64().max(0.001);
+            let du = delta(up, pu, cumulative);
+            let dd = delta(down, pd, cumulative);
+            ((du as f64 / secs) as u64, (dd as f64 / secs) as u64)
+        }
+        None => (0, 0),
+    }
+}
+
+fn delta(cur: u64, prev: u64, cumulative: bool) -> u64 {
+    if cur >= prev {
+        cur - prev
+    } else if cumulative {
+        cur
+    } else {
+        0
+    }
+}
+
 /// Bytes-per-second between two polls of one connection. The first sighting
 /// of an id has no previous counter, so it reports zero.
 fn rate_from_delta(prev: Option<(Instant, u64, u64)>, now: Instant, up: u64, down: u64) -> (u64, u64) {
@@ -1107,8 +1149,33 @@ fn mock_proxies() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_json_lines, pct, rate_from_delta};
+    use super::{parse_json_lines, pct, rate_from_delta, traffic_rate};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn aggregate_rate_uses_cumulative_totals_and_handles_restart() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(3);
+        // First poll has no previous sample.
+        assert_eq!(traffic_rate(None, t1, 1_000, 9_000, true), (0, 0));
+        // +3000 up / +300000 down in 3 s -> 1000 / 100000 B/s, even though the
+        // flows that carried those bytes may already have closed.
+        assert_eq!(
+            traffic_rate(Some((t0, 500, 900)), t1, 3_500, 300_900, true),
+            (1000, 100_000)
+        );
+        // Kernel restarted: counters went backwards, so the new value is the
+        // whole delta for this interval (not a clamped zero).
+        assert_eq!(
+            traffic_rate(Some((t0, 9_000_000, 90_000_000)), t1, 3_000, 300_000, true),
+            (1000, 100_000)
+        );
+        // Fallback path (open-flow sum): a drop is a closed flow, clamp at 0.
+        assert_eq!(
+            traffic_rate(Some((t0, 5_000, 9_000)), t1, 100, 200, false),
+            (0, 0)
+        );
+    }
 
     #[test]
     fn connection_rate_is_a_delta_over_elapsed_time() {

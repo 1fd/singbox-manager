@@ -63,19 +63,24 @@ async function loadStatus(): Promise<void> {
   }
 }
 
+let runtimeFails = 0
 async function loadRuntime(): Promise<void> {
   if (pollBusy.runtime) return
   pollBusy.runtime = true
   try {
     const res = await runtimeApi.overview()
     snap.value = res
+    runtimeFails = 0
     // Pick up a newer cached round (e.g. refreshed from another tab) without
     // discarding values that are still waiting for their first refresh.
     if (res.latency && (!latencyBlock.value || res.latency.measured_at > latencyBlock.value.measured_at)) {
       latencyBlock.value = res.latency
     }
   } catch {
-    /* runtime stats are optional */
+    // Two missed polls in a row: drop the snapshot instead of showing the last
+    // rates as if they were still live.
+    runtimeFails += 1
+    if (runtimeFails >= 2) snap.value = null
   } finally {
     pollBusy.runtime = false
   }
@@ -262,7 +267,11 @@ function fmtMbps(bytesPerSec: number): string {
   const v = mbps(bytesPerSec)
   if (!Number.isFinite(v) || v <= 0) return '0.0'
   if (v >= 100) return v.toFixed(0)
-  return v >= 1 ? v.toFixed(1) : v.toFixed(2)
+  if (v >= 1) return v.toFixed(1)
+  // Below 0.01 Mbps "0.00" would read as idle while the sub line shows real
+  // traffic (e.g. 4 KB/s); make the tiny value explicit instead.
+  if (v < 0.01) return '<0.01'
+  return v.toFixed(2)
 }
 
 const downMbps = computed(() => (snap.value?.available ? fmtMbps(snap.value.download_rate) : '—'))
@@ -273,6 +282,14 @@ function approxRate(bytes: number): string {
 }
 const downRateLabel = computed(() => (snap.value?.available ? approxRate(snap.value.download_rate) : '—'))
 const upRateLabel = computed(() => (snap.value?.available ? approxRate(snap.value.upload_rate) : '—'))
+/** Tooltip for the rate cards: what is measured, how often, and the running total. */
+function rateTitle(dir: 'down' | 'up'): string {
+  const s = snap.value
+  if (!s?.available) return ''
+  const name = dir === 'down' ? '下载' : '上传'
+  const total = dir === 'down' ? s.download_total : s.upload_total
+  return `经 sing-box 处理的实时${name}速率（约每 3 秒采样）\n累计${name} ${fmtBytes(total)}（自内核启动）`
+}
 const connCount = computed(() => snap.value?.connections ?? 0)
 const connPct = computed(() => Math.min(100, (connCount.value / CONN_REF) * 100))
 const connPctLabel = computed(() => `${connPct.value.toFixed(1)}%`)
@@ -941,7 +958,7 @@ async function saveLatencyEditor(): Promise<void> {
 
     <!-- MaoFan 风格总览：KPI 四卡（图标 + 标签 + 大数值，尽量少字） -->
     <div class="kpi-strip kpi-4 dash-kpi">
-      <div class="kpi kpi-card">
+      <div class="kpi kpi-card" :title="rateTitle('down')">
         <div class="kpi-head">
           <span class="kpi-ico down"><Icon name="arrow-down" :size="15" /></span>
           <span class="kpi-label">下载速率</span>
@@ -949,7 +966,7 @@ async function saveLatencyEditor(): Promise<void> {
         <div class="kpi-value">{{ downMbps }}<span class="kpi-unit">Mbps</span></div>
         <div class="kpi-sub">{{ downRateLabel }}</div>
       </div>
-      <div class="kpi kpi-card">
+      <div class="kpi kpi-card" :title="rateTitle('up')">
         <div class="kpi-head">
           <span class="kpi-ico up"><Icon name="arrow-up" :size="15" /></span>
           <span class="kpi-label">上传速率</span>
