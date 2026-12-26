@@ -172,7 +172,11 @@ impl Store {
         format!(
             "{}.{}",
             item.tag,
-            if item.format == "source" { "json" } else { "srs" }
+            if matches!(item.format.as_str(), "source" | "surge") {
+                "json"
+            } else {
+                "srs"
+            }
         )
     }
 
@@ -282,7 +286,8 @@ impl Store {
                 Some(json!({
                     "type": "local",
                     "tag": i.tag,
-                    "format": if i.format == "source" { "source" } else { "binary" },
+                    // Surge rule-sets are converted to source JSON on download.
+                    "format": if i.format == "binary" { "binary" } else { "source" },
                     "path": path.display().to_string(),
                 }))
             })
@@ -377,15 +382,23 @@ pub fn valid_url(url: &str) -> bool {
     true
 }
 
-/// `binary` (.srs) or `source` (.json). Empty means auto-detect from the URL.
+/// `binary` (.srs), `source` (.json) or `surge` (Surge RULE-SET / DOMAIN-SET
+/// text, converted to a sing-box source rule-set after download). Empty means
+/// auto-detect from the URL.
 pub fn normalize_format(format: &str, url: &str) -> String {
     match format.trim().to_ascii_lowercase().as_str() {
         "binary" | "srs" => "binary".into(),
         "source" | "json" => "source".into(),
+        "surge" | "ruleset" | "rule-set" | "domain-set" | "domainset" => "surge".into(),
         _ => {
             let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
             if path.ends_with(".json") {
                 "source".into()
+            } else if path.ends_with(".conf") || path.ends_with(".list") || path.ends_with(".txt") {
+                // Surge RULE-SET / DOMAIN-SET files are plain text with these
+                // extensions; sing-box cannot read them directly, so treat
+                // them as Surge and convert on download.
+                "surge".into()
             } else {
                 "binary".into()
             }
@@ -403,7 +416,8 @@ fn clean_name(name: &str, tag: &str) -> String {
 }
 
 /// Content check for a downloaded rule-set file. Binary rule-sets start with
-/// the `SRS` magic; source rule-sets are JSON objects with a `rules` array.
+/// the `SRS` magic; source rule-sets (including converted Surge files, which
+/// are stored as source JSON) are JSON objects with a `rules` array.
 pub fn validate_file(path: &Path, format: &str) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -411,7 +425,7 @@ pub fn validate_file(path: &Path, format: &str) -> bool {
     if meta.len() == 0 || meta.len() > 128 * 1024 * 1024 {
         return false;
     }
-    if format == "source" {
+    if format != "binary" {
         let Ok(text) = std::fs::read_to_string(path) else {
             return false;
         };
@@ -427,6 +441,363 @@ pub fn validate_file(path: &Path, format: &str) -> bool {
     let mut head = [0u8; 4];
     let n = f.read(&mut head).unwrap_or(0);
     n >= 3 && head.starts_with(b"SRS")
+}
+
+/// Raw-download check for Surge text rule-sets: non-empty text with at least
+/// one non-comment line, rejecting HTML error pages, binary `.srs` and JSON
+/// (the caller converts the text into a sing-box source rule-set afterwards).
+pub fn validate_surge_raw(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() == 0 || meta.len() > 64 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    if text.starts_with("SRS") {
+        return false;
+    }
+    let head: String = text
+        .trim_start()
+        .chars()
+        .take(256)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if head.starts_with("<!doctype") || head.starts_with("<html") || head.starts_with('{') {
+        return false;
+    }
+    text.lines().any(|l| {
+        let l = l.trim();
+        !l.is_empty() && !l.starts_with('#') && !l.starts_with("//") && !l.starts_with(';')
+    })
+}
+
+/// Result of converting a Surge RULE-SET / DOMAIN-SET file into a sing-box
+/// source rule-set (`{"version":2,"rules":[...]}`).
+#[derive(Debug, Clone, Default)]
+pub struct SurgeConverted {
+    pub json: String,
+    /// Number of unique match entries emitted.
+    pub entries: usize,
+    /// Lines that cannot be represented in a sing-box source rule-set
+    /// (GEOIP, RULE-SET, FINAL, logical rules, USER-AGENT, ...).
+    pub skipped: usize,
+}
+
+fn push_value(
+    list: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    raw: &str,
+) -> bool {
+    let v = raw.trim();
+    if v.is_empty() {
+        return false;
+    }
+    if seen.insert(v.to_ascii_lowercase()) {
+        list.push(v.to_string());
+        true
+    } else {
+        false
+    }
+}
+
+fn valid_domain(s: &str) -> bool {
+    let s = s.trim();
+    if s.is_empty() || s.len() > 253 || !s.contains('.') {
+        return false;
+    }
+    if s.starts_with('.') || s.ends_with('.') || s.contains("..") {
+        return false;
+    }
+    s.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// Surge `DOMAIN-WILDCARD` (`*` any chars, `?` one char) → anchored regex.
+fn wildcard_to_regex(pat: &str) -> Option<String> {
+    let p = pat.trim();
+    if p.is_empty() {
+        return None;
+    }
+    let mut out = String::from("^");
+    for c in p.to_ascii_lowercase().chars() {
+        match c {
+            '*' => out.push_str(".*"),
+            '?' => out.push('.'),
+            c => {
+                if "\\.^$|+()[]{}".contains(c) {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+        }
+    }
+    out.push('$');
+    Some(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_port(
+    spec: &str,
+    ports: &mut Vec<u32>,
+    port_seen: &mut std::collections::HashSet<u32>,
+    ranges: &mut Vec<String>,
+    range_seen: &mut std::collections::HashSet<String>,
+) -> bool {
+    let s = spec.trim();
+    if let Some((a, b)) = s.split_once('-').or_else(|| s.split_once(':')) {
+        if let (Ok(a), Ok(b)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+            if a <= b && b <= 65535 {
+                let r = format!("{a}:{b}");
+                if range_seen.insert(r.clone()) {
+                    ranges.push(r);
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+    match s.parse::<u32>() {
+        Ok(p) if p <= 65535 => {
+            if port_seen.insert(p) {
+                ports.push(p);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Convert Surge RULE-SET (e.g. `DOMAIN-SUFFIX,example.com,PROXY`) and
+/// DOMAIN-SET (one domain per line, leading `.` / `*.` = suffix) text into a
+/// sing-box source rule-set JSON document.
+///
+/// Supported: DOMAIN, DOMAIN-SUFFIX, DOMAIN-KEYWORD, DOMAIN-WILDCARD,
+/// DOMAIN-REGEX, IP-CIDR / IP-CIDR6, SRC-IP-CIDR, DEST-PORT, SRC-PORT,
+/// PROCESS-NAME and DOMAIN-SET lines. Lines that sing-box source rule-sets
+/// cannot express (GEOIP, RULE-SET, FINAL, logical AND/OR/NOT, USER-AGENT,
+/// PROTOCOL, IP-ASN, ...) are skipped and counted in `skipped`.
+pub fn convert_surge(text: &str) -> Result<SurgeConverted, String> {
+    let text = text.trim_start_matches('\u{feff}');
+    let mut domain: Vec<String> = Vec::new();
+    let mut domain_suffix: Vec<String> = Vec::new();
+    let mut domain_keyword: Vec<String> = Vec::new();
+    let mut domain_regex: Vec<String> = Vec::new();
+    let mut ip_cidr: Vec<String> = Vec::new();
+    let mut source_ip_cidr: Vec<String> = Vec::new();
+    let mut port: Vec<u32> = Vec::new();
+    let mut port_range: Vec<String> = Vec::new();
+    let mut source_port: Vec<u32> = Vec::new();
+    let mut source_port_range: Vec<String> = Vec::new();
+    let mut process_name: Vec<String> = Vec::new();
+
+    let mut seen_d = std::collections::HashSet::new();
+    let mut seen_ds = std::collections::HashSet::new();
+    let mut seen_dk = std::collections::HashSet::new();
+    let mut seen_dr = std::collections::HashSet::new();
+    let mut seen_ip = std::collections::HashSet::new();
+    let mut seen_sip = std::collections::HashSet::new();
+    let mut seen_p = std::collections::HashSet::new();
+    let mut seen_pr = std::collections::HashSet::new();
+    let mut seen_sp = std::collections::HashSet::new();
+    let mut seen_spr = std::collections::HashSet::new();
+    let mut seen_pn = std::collections::HashSet::new();
+    let mut skipped = 0usize;
+
+    for raw in text.lines() {
+        let mut line = raw.trim();
+        if line.is_empty()
+            || line.starts_with('#')
+            || line.starts_with(';')
+            || line.starts_with("//")
+        {
+            continue;
+        }
+        // Strip trailing comments introduced by whitespace + `#` or `//`.
+        if let Some(i) = line.find(" #") {
+            line = line[..i].trim();
+        }
+        if let Some(i) = line.find(" //") {
+            line = line[..i].trim();
+        }
+        if line.is_empty() {
+            continue;
+        }
+
+        if line.contains(',') {
+            let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+            let kind = parts[0].to_ascii_uppercase();
+            let val = parts.get(1).copied().unwrap_or("");
+            match kind.as_str() {
+                "DOMAIN" => {
+                    if !push_value(&mut domain, &mut seen_d, val) && val.is_empty() {
+                        skipped += 1;
+                    }
+                }
+                "DOMAIN-SUFFIX" => {
+                    if !push_value(&mut domain_suffix, &mut seen_ds, val) && val.is_empty() {
+                        skipped += 1;
+                    }
+                }
+                "DOMAIN-KEYWORD" => {
+                    if !push_value(&mut domain_keyword, &mut seen_dk, val) && val.is_empty() {
+                        skipped += 1;
+                    }
+                }
+                "DOMAIN-WILDCARD" => match wildcard_to_regex(val) {
+                    Some(rx) => {
+                        push_value(&mut domain_regex, &mut seen_dr, &rx);
+                    }
+                    None => skipped += 1,
+                },
+                "DOMAIN-REGEX" => {
+                    if val.is_empty() {
+                        skipped += 1;
+                    } else {
+                        push_value(&mut domain_regex, &mut seen_dr, val);
+                    }
+                }
+                "IP-CIDR" | "IP-CIDR6" => {
+                    if val.contains('/') {
+                        push_value(&mut ip_cidr, &mut seen_ip, val);
+                    } else {
+                        skipped += 1;
+                    }
+                }
+                "SRC-IP-CIDR" => {
+                    if val.contains('/') {
+                        push_value(&mut source_ip_cidr, &mut seen_sip, val);
+                    } else {
+                        skipped += 1;
+                    }
+                }
+                "DEST-PORT" => {
+                    if !push_port(
+                        val,
+                        &mut port,
+                        &mut seen_p,
+                        &mut port_range,
+                        &mut seen_pr,
+                    ) {
+                        skipped += 1;
+                    }
+                }
+                "SRC-PORT" => {
+                    if !push_port(
+                        val,
+                        &mut source_port,
+                        &mut seen_sp,
+                        &mut source_port_range,
+                        &mut seen_spr,
+                    ) {
+                        skipped += 1;
+                    }
+                }
+                "PROCESS-NAME" => {
+                    if !push_value(&mut process_name, &mut seen_pn, val) && val.is_empty() {
+                        skipped += 1;
+                    }
+                }
+                // GEOIP / RULE-SET / FINAL / AND / OR / NOT / USER-AGENT /
+                // PROTOCOL / IP-ASN ... cannot live inside a source rule-set.
+                _ => skipped += 1,
+            }
+        } else {
+            // DOMAIN-SET: one domain per line.
+            if let Some(rest) = line.strip_prefix('.') {
+                if valid_domain(rest) {
+                    push_value(&mut domain_suffix, &mut seen_ds, rest);
+                } else {
+                    skipped += 1;
+                }
+            } else if let Some(rest) = line
+                .strip_prefix("*.")
+                .or_else(|| line.strip_prefix("+."))
+            {
+                if valid_domain(rest) {
+                    push_value(&mut domain_suffix, &mut seen_ds, rest);
+                } else {
+                    skipped += 1;
+                }
+            } else if valid_domain(line) {
+                push_value(&mut domain, &mut seen_d, line);
+            } else {
+                skipped += 1;
+            }
+        }
+    }
+
+    let entries = domain.len()
+        + domain_suffix.len()
+        + domain_keyword.len()
+        + domain_regex.len()
+        + ip_cidr.len()
+        + source_ip_cidr.len()
+        + port.len()
+        + port_range.len()
+        + source_port.len()
+        + source_port_range.len()
+        + process_name.len();
+    if entries == 0 {
+        return Err(format!(
+            "未从 Surge 规则集中识别到可用规则（跳过 {skipped} 行）"
+        ));
+    }
+
+    let mut rules: Vec<Value> = Vec::new();
+    if !domain.is_empty() {
+        rules.push(json!({ "domain": domain }));
+    }
+    if !domain_suffix.is_empty() {
+        rules.push(json!({ "domain_suffix": domain_suffix }));
+    }
+    if !domain_keyword.is_empty() {
+        rules.push(json!({ "domain_keyword": domain_keyword }));
+    }
+    if !domain_regex.is_empty() {
+        rules.push(json!({ "domain_regex": domain_regex }));
+    }
+    if !ip_cidr.is_empty() {
+        rules.push(json!({ "ip_cidr": ip_cidr }));
+    }
+    if !source_ip_cidr.is_empty() {
+        rules.push(json!({ "source_ip_cidr": source_ip_cidr }));
+    }
+    if !port.is_empty() {
+        rules.push(json!({ "port": port }));
+    }
+    if !port_range.is_empty() {
+        rules.push(json!({ "port_range": port_range }));
+    }
+    if !source_port.is_empty() {
+        rules.push(json!({ "source_port": source_port }));
+    }
+    if !source_port_range.is_empty() {
+        rules.push(json!({ "source_port_range": source_port_range }));
+    }
+    if !process_name.is_empty() {
+        rules.push(json!({ "process_name": process_name }));
+    }
+    let doc = json!({ "version": 2, "rules": rules });
+    let json = serde_json::to_string_pretty(&doc).map_err(|e| format!("序列化规则集失败：{e}"))?;
+    Ok(SurgeConverted {
+        json: format!("{json}\n"),
+        entries,
+        skipped,
+    })
+}
+
+/// Read a downloaded Surge text file, convert it and overwrite the file with
+/// the sing-box source JSON so the usual `source` validation and config
+/// compilation work unchanged.
+fn convert_surge_file(path: &Path) -> Result<SurgeConverted, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("读取下载文件失败：{e}"))?;
+    let conv = convert_surge(&text)?;
+    std::fs::write(path, conv.json.as_bytes()).map_err(|e| format!("写入转换结果失败：{e}"))?;
+    Ok(conv)
 }
 
 fn now_rfc3339() -> String {
@@ -509,7 +880,35 @@ pub async fn refresh_all(state: &crate::state::AppState) -> Result<RefreshOutcom
             .dir
             .join(format!(".dl-{}-{}", ids::short(8), Store::file_name(item)));
         let format = item.format.clone();
-        let res = crate::download::fetch_first(&item.url, &tmp, |p| validate_file(p, &format)).await;
+        let res = if format == "surge" {
+            crate::download::fetch_first(&item.url, &tmp, validate_surge_raw).await
+        } else {
+            crate::download::fetch_first(&item.url, &tmp, |p| validate_file(p, &format)).await
+        };
+        // Surge RULE-SET / DOMAIN-SET arrive as text; convert them to a
+        // sing-box source rule-set in place before the usual diff/rename.
+        let res = match res {
+            Ok(via) if format == "surge" => match convert_surge_file(&tmp) {
+                Ok(conv) => {
+                    if conv.skipped > 0 {
+                        crate::logging::info(
+                            "surge rule-set converted",
+                            json!({
+                                "tag": item.tag,
+                                "entries": conv.entries,
+                                "skipped": conv.skipped,
+                            }),
+                        );
+                    }
+                    Ok(via)
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(e)
+                }
+            },
+            other => other,
+        };
         let stamp = now_rfc3339();
         item.checked_at = stamp.clone();
         match res {
@@ -726,6 +1125,138 @@ mod tests {
         assert_eq!(normalize_format("json", "https://x.test/a.srs"), "source");
         assert_eq!(normalize_format("srs", "https://x.test/a.json"), "binary");
         assert_eq!(normalize_format("weird", "https://x.test/a.json"), "source");
+        // Surge rule-set URLs / explicit format.
+        assert_eq!(normalize_format("", "https://x.test/a.list"), "surge");
+        assert_eq!(normalize_format("", "https://x.test/a.conf?raw=1"), "surge");
+        assert_eq!(normalize_format("", "https://x.test/a.txt"), "surge");
+        assert_eq!(normalize_format("surge", "https://x.test/a.srs"), "surge");
+        assert_eq!(normalize_format("RULE-SET", "https://x.test/a"), "surge");
+        assert_eq!(normalize_format("domain-set", "https://x.test/a"), "surge");
+    }
+
+    #[test]
+    fn surge_rule_set_converts_to_source_json() {
+        let text = "# Surge RULE-SET sample\n\
+// another comment style\n\
+DOMAIN,exact.example.com\n\
+DOMAIN-SUFFIX,google.com,PROXY\n\
+DOMAIN-SUFFIX,google.com\n\
+DOMAIN-KEYWORD,doubleclick\n\
+DOMAIN-WILDCARD,*.tracker.example.com\n\
+DOMAIN-REGEX,^ad[0-9]+\\.example\\.net$\n\
+IP-CIDR,10.0.0.0/8,no-resolve\n\
+IP-CIDR6,2001:db8::/32,no-resolve\n\
+SRC-IP-CIDR,192.168.1.0/24\n\
+DEST-PORT,443\n\
+DEST-PORT,8000-8100\n\
+SRC-PORT,5353\n\
+PROCESS-NAME,Telegram\n\
+GEOIP,CN\n\
+FINAL,PROXY\n\
+AND,((DOMAIN,a.com),(DEST-PORT,443)),PROXY\n\
+USER-AGENT,MicroMessenger*\n";
+        let conv = convert_surge(text).unwrap();
+        assert_eq!(conv.entries, 12);
+        assert_eq!(conv.skipped, 4);
+        let v: Value = serde_json::from_str(&conv.json).unwrap();
+        assert_eq!(v["version"], 2);
+        let rules = v["rules"].as_array().unwrap();
+        let field = |name: &str| -> Value {
+            rules
+                .iter()
+                .find(|r| r.get(name).is_some())
+                .map(|r| r[name].clone())
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(field("domain"), json!(["exact.example.com"]));
+        assert_eq!(field("domain_suffix"), json!(["google.com"]));
+        assert_eq!(field("domain_keyword"), json!(["doubleclick"]));
+        assert_eq!(
+            field("domain_regex"),
+            json!(["^.*\\.tracker\\.example\\.com$", "^ad[0-9]+\\.example\\.net$"])
+        );
+        assert_eq!(field("ip_cidr"), json!(["10.0.0.0/8", "2001:db8::/32"]));
+        assert_eq!(field("source_ip_cidr"), json!(["192.168.1.0/24"]));
+        assert_eq!(field("port"), json!([443]));
+        assert_eq!(field("port_range"), json!(["8000:8100"]));
+        assert_eq!(field("source_port"), json!([5353]));
+        assert_eq!(field("process_name"), json!(["Telegram"]));
+    }
+
+    #[test]
+    fn surge_domain_set_converts_to_source_json() {
+        let text = "\u{feff}# ads domain set\n\
+ads.example.com\n\
+.example.org\n\
+*.tracker.net\n\
++.clash-style.com\n\
+bad domain here\n\
+// comment\n";
+        let conv = convert_surge(text).unwrap();
+        assert_eq!(conv.entries, 4);
+        assert_eq!(conv.skipped, 1);
+        let v: Value = serde_json::from_str(&conv.json).unwrap();
+        let rules = v["rules"].as_array().unwrap();
+        let field = |name: &str| -> Value {
+            rules
+                .iter()
+                .find(|r| r.get(name).is_some())
+                .map(|r| r[name].clone())
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(field("domain"), json!(["ads.example.com"]));
+        assert_eq!(
+            field("domain_suffix"),
+            json!(["example.org", "tracker.net", "clash-style.com"])
+        );
+    }
+
+    #[test]
+    fn surge_conversion_rejects_garbage() {
+        assert!(convert_surge("").is_err());
+        assert!(convert_surge("# only comments\n// nothing\n").is_err());
+        assert!(convert_surge("GEOIP,CN\nFINAL,PROXY\n").is_err());
+    }
+
+    #[test]
+    fn surge_raw_validation_rejects_html_srs_and_json() {
+        let dir = temp_dir("surge-raw");
+        let p = dir.join("x.list");
+        std::fs::write(&p, "<html><body>404</body></html>").unwrap();
+        assert!(!validate_surge_raw(&p));
+        std::fs::write(&p, "{\"version\":2,\"rules\":[]}").unwrap();
+        assert!(!validate_surge_raw(&p));
+        let mut srs = b"SRS\x01".to_vec();
+        srs.extend(std::iter::repeat(0u8).take(32));
+        std::fs::write(&p, &srs).unwrap();
+        assert!(!validate_surge_raw(&p));
+        std::fs::write(&p, "# comment\nDOMAIN-SUFFIX,example.com\n").unwrap();
+        assert!(validate_surge_raw(&p));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn surge_rule_sets_emit_source_format_with_json_path() {
+        let dir = temp_dir("surge-set");
+        let store = Store::open_at(dir.join("rulesets.json"), dir.clone());
+        store
+            .set(vec![RuleSetInput {
+                id: String::new(),
+                tag: "surge-ads".into(),
+                name: String::new(),
+                url: "https://example.com/ads.list".into(),
+                format: "surge".into(),
+                enabled: true,
+            }])
+            .unwrap();
+        let conv = convert_surge("DOMAIN-SUFFIX,ads.example.com\n").unwrap();
+        std::fs::write(dir.join("surge-ads.json"), &conv.json).unwrap();
+        let sets = store.rule_sets();
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0]["format"], "source");
+        assert_eq!(sets[0]["path"], dir.join("surge-ads.json").display().to_string());
+        assert!(validate_file(&dir.join("surge-ads.json"), "surge"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

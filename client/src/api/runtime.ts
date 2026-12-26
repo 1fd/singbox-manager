@@ -344,7 +344,7 @@ export interface CustomRuleSet {
   tag: string
   name: string
   url: string
-  /** `binary` (.srs) or `source` (.json). */
+  /** `binary` (.srs), `source` (.json) or `surge` (Surge RULE-SET / DOMAIN-SET, converted to source JSON on download). */
   format: string
   enabled: boolean
   file: string

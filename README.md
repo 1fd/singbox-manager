@@ -30,6 +30,7 @@
 | 出口归属探测 | 单节点或一键探测真实出口：从该节点真的发一次 HTTP 请求，取回出口 IP、ISO-2 国家码、城市与运营商（如 `GB · London · British Telecommunications`），落盘到策略文件并显示在节点卡片与策略组成员芯片上。真实模式为每个节点起一个一次性内核（独立 SOCKS 入站、只带该节点的 outbound），**不切换、不打断**正在使用的节点；服务器 / 端口 / 协议 / 传输参数一变，旧归属立即作废（改个名字不会） |
 | 下载加速 | 内核与 Geo 资源默认走 GitHub；可选 ghfast.top / gh-proxy.com / ghproxy.net 镜像或自定义前缀，避免国内直连几十 KB/s。只改写 GitHub 下载域名，版本列表仍走 `api.github.com` |
 | Geo 数据 | 一键安装完整 `geoip.db` / `geosite.db`，或按分类安装 `*.srs` 规则集；`.srs` 自动注册为 `route.rule_set`，校验 magic 后落盘 |
+| 自定义规则集 | 任意 `.srs`（二进制）/ `.json`（源文件）/ **Surge `RULE-SET` 与 `DOMAIN-SET`**（`.conf` / `.list` / `.txt`，下载后自动转换为 sing-box 源规则集；支持 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / DOMAIN-WILDCARD / IP-CIDR / SRC-IP-CIDR / DEST-PORT / SRC-PORT / PROCESS-NAME 与域名列表，GEOIP、RULE-SET、FINAL、逻辑规则等无法转换的行忽略）；定时在线更新、按 tag 注入 `route.rule_set`、删除/停用自动重编译 |
 | 防火墙 / 透明代理 | 生成自包含 nftables 表 `sbpanel`，支持 `tproxy` / `redirect` / `tun` / `off`；预览规则正文、应用前备份、应用后校验、失败回滚；**应用时同步创建或接管 sing-box 入站并重启内核**，停止时清理面板托管的入站；探测 `fwmark → table 100` 策略路由是否真正生效 |
 | 编译与应用 | 结构化模型 → sing-box `config.json`；可预览、仅写入、或写入 + 重启（单任务原子执行） |
 | 原始配置 | 直接编辑 `config.json`，保存前 JSON / outbounds 校验，自动备份与恢复 |

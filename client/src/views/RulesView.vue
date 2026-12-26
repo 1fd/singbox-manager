@@ -272,6 +272,7 @@ const formatOptions = [
   { label: '自动识别（按扩展名）', value: 'auto' },
   { label: '二进制 .srs', value: 'binary' },
   { label: '源文件 .json', value: 'source' },
+  { label: 'Surge 规则集（自动转换）', value: 'surge' },
 ]
 
 const ruleSetTagOptions = computed(() => {
@@ -389,7 +390,14 @@ function editRuleSet(item: CustomRuleSet): void {
     tag: item.tag,
     name: item.name,
     url: item.url,
-    format: item.format === 'source' ? 'source' : item.format === 'binary' ? 'binary' : 'auto',
+    format:
+      item.format === 'source'
+        ? 'source'
+        : item.format === 'binary'
+          ? 'binary'
+          : item.format === 'surge'
+            ? 'surge'
+            : 'auto',
     enabled: item.enabled,
   }
   rsFormError.value = ''
@@ -1236,7 +1244,7 @@ async function checkDnsUpstream(): Promise<void> {
                 <InputText
                   id="ruleset-url"
                   v-model="rsForm.url"
-                  placeholder="https://example.com/rules.srs 或 .json"
+                  placeholder="https://example.com/rules.srs、.json 或 Surge .list"
                   spellcheck="false"
                   autocomplete="off"
                   @keydown.enter="submitRuleSet"
@@ -1246,7 +1254,7 @@ async function checkDnsUpstream(): Promise<void> {
             <div class="rs-form-foot">
               <span class="field-hint rs-form-tip">
                 <template v-if="editingId">正在编辑 <span class="mono">{{ rsForm.tag || '规则集' }}</span>；保存后如地址或内容有变化，请点击「立即在线更新」</template>
-                <template v-else>标签用于在自定义规则中引用，不能以 geosite- / geoip- 开头；地址需为 .srs 或 .json 直链</template>
+                <template v-else>标签用于在自定义规则中引用，不能以 geosite- / geoip- 开头；地址支持 .srs、.json 及 Surge RULE-SET / DOMAIN-SET（.conf/.list/.txt，下载后自动转换为 sing-box 源规则集，GEOIP 等无法转换的行会被忽略）</template>
               </span>
               <Button v-if="editingId" class="btn" label="取消" :disabled="rsSaving" @click="resetRuleSetForm" />
               <Button class="btn btn-primary" :loading="rsSaving" :disabled="rsSaving || rulesetBusy" @click="submitRuleSet">
@@ -1267,7 +1275,7 @@ async function checkDnsUpstream(): Promise<void> {
                   <span class="badge" :class="item.installed ? 'ok' : item.last_error ? 'bad' : 'info'">
                     {{ item.installed ? '已下载' : item.last_error ? '下载失败' : '未下载' }}
                   </span>
-                  <span class="badge info">{{ item.format === 'source' ? '源文件 .json' : '二进制 .srs' }}</span>
+                  <span class="badge info">{{ item.format === 'source' ? '源文件 .json' : item.format === 'surge' ? 'Surge 自动转换' : '二进制 .srs' }}</span>
                 </div>
                 <div class="mono crs-url" :title="item.url">{{ item.url }}</div>
                 <div class="crs-meta">
