@@ -172,7 +172,8 @@ try {
   let pol = (await api('/api/v1/policy')).body
   const manualNode = pol.nodes.find((n) => n.tag === 'Manual-Test')
   check('手动节点写入策略且 TLS 参数正确', manualNode?.type === 'vless' && manualNode?.extra?.uuid === 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' && manualNode?.extra?.tls?.enabled === true && manualNode?.extra?.tls?.server_name === 'manual.example.com', JSON.stringify({ type: manualNode?.type, tls: manualNode?.extra?.tls }))
-  check('新节点自动加入 proxy 组', pol.groups[0].members.includes('Manual-Test'), pol.groups[0].members.join(','))
+  const fbGroup = pol.groups.find((g) => g.tag === 'Fallback')
+  check('新节点自动加入 proxy 与 Fallback 节点组', pol.groups.find((g) => g.tag === 'proxy')?.members.includes('Manual-Test') && fbGroup?.members.includes('Manual-Test') && fbGroup?.strategy === 'urltest' && fbGroup?.url === 'http://cp.cloudflare.com/generate_204', JSON.stringify(pol.groups))
 
   // 订阅链接：在线添加 + 在线更新
   await clickSeg('.add-panel-head', '订阅链接')
@@ -278,8 +279,8 @@ try {
 
   /* ================================ 2. 规则 ================================ */
   await send('Page.navigate', { url: `${BASE}/rules` }); await sleep(1800)
-  await waitFor(`document.querySelectorAll('.mode-card').length === 4`, 'rules loaded')
-  await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes('绕过大陆')); c?.querySelector('input[type=radio]')?.click(); })()`)
+  await waitFor(`document.querySelectorAll('.mode-card').length === 3`, 'rules loaded')
+  await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes('规则模式')); c?.querySelector('input[type=radio]')?.click(); })()`)
   await sleep(200)
   await evaluate(`(() => { const sw = [...document.querySelectorAll('.switch')].find((s) => s.textContent.includes('广告拦截')); const i = sw?.querySelector('input'); if (i && !i.checked) i.click(); })()`)
   await sleep(200)
@@ -308,7 +309,7 @@ try {
   const adsRule = rules.find((r) => JSON.stringify(r).includes('geosite-category-ads-all'))
   check('广告拦截规则动作 reject', adsRule?.action === 'reject' && adsRule?.rule_set?.includes('geosite-category-ads-all'), JSON.stringify(adsRule))
   const cnRules = rules.filter((r) => r.outbound === 'direct' && JSON.stringify(r).includes('geosite-cn'))
-  check('绕过大陆模式写入 geosite-cn/geoip-cn 直连', cnRules.length >= 1 && rules.some((r) => r.outbound === 'direct' && JSON.stringify(r).includes('geoip-cn')), JSON.stringify(cnRules[0] ?? {}).slice(0, 160))
+  check('规则模式写入 geosite-cn/geoip-cn 直连', cnRules.length >= 1 && rules.some((r) => r.outbound === 'direct' && JSON.stringify(r).includes('geoip-cn')), JSON.stringify(cnRules[0] ?? {}).slice(0, 160))
   check('默认出口为 proxy 组', cfg.route?.final === 'proxy', String(cfg.route?.final))
   const ruleSetTags = (cfg.route?.rule_set ?? []).map((r) => r.tag)
   check('编译结果包含所需规则集定义', ['geosite-cn', 'geoip-cn', 'geosite-category-ads-all'].every((t) => ruleSetTags.includes(t)), ruleSetTags.join(','))
@@ -334,20 +335,22 @@ try {
   const rsMeta = await evaluate(`[...document.querySelectorAll('.ruleset-row .ruleset-meta')].map((b) => b.textContent.trim())`)
   check('规则集条目显示大小与更新时间', rsMeta.length === 3 && rsMeta.every((t) => /KB|MB|B/.test(t)), rsMeta.join(' | '))
 
-  // GFW 模式编译校验
-  await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes('GFW 列表')); c?.querySelector('input[type=radio]')?.click(); })()`)
+  // 全局代理模式编译校验：兜底路由走 proxy，且不再包含大陆域名 / IP 规则
+  await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes('全局代理')); c?.querySelector('input[type=radio]')?.click(); })()`)
   await sleep(200)
   await clickBtn(null, '保存并应用')
   await sleep(2500)
-  const cfgGfw = (await api('/api/v1/policy/compiled')).body
-  const gfwCfg = cfgGfw.config ?? cfgGfw
-  const gfwRule = (gfwCfg.route?.rules ?? []).find((r) => JSON.stringify(r).includes('geosite-cn'))
-  check('GFW 模式编译为 geosite-cn 取反 → proxy', gfwRule?.invert === true && gfwRule?.outbound === 'proxy', JSON.stringify(gfwRule ?? {}).slice(0, 160))
-  check('GFW 模式默认出口为 direct', gfwCfg.route?.final === 'direct', String(gfwCfg.route?.final))
-  await writeFile(path.join(OUT, 'compiled-gfw.json'), JSON.stringify(gfwCfg, null, 2))
+  const cfgGlobal = (await api('/api/v1/policy/compiled')).body
+  const globalCfg = cfgGlobal.config ?? cfgGlobal
+  const globalRules = globalCfg.route?.rules ?? []
+  check('全局代理模式编译为无条件 → proxy', globalRules.some((r) => r.action === 'route' && r.outbound === 'proxy' && !r.rule_set && !r.domain_suffix && !r.ip_is_private && !r.invert) && globalCfg.route?.final === 'proxy', JSON.stringify(globalRules.slice(-2)).slice(0, 160))
+  check('全局代理模式不再包含 geosite-cn 直连规则', !globalRules.some((r) => r.outbound === 'direct' && JSON.stringify(r).includes('geosite-cn')), JSON.stringify(globalRules).slice(0, 160))
+  const globalOutbounds = Object.fromEntries((globalCfg.outbounds ?? []).map((o) => [o.tag, o]))
+  check('编译结果包含 selector（proxy）与 urltest（Fallback，204 测试地址）节点组', globalOutbounds.proxy?.type === 'selector' && (globalOutbounds.proxy?.outbounds ?? []).includes(globalOutbounds.proxy?.default) && (globalOutbounds.proxy?.outbounds ?? []).includes('Fallback') && globalOutbounds.Fallback?.type === 'urltest' && globalOutbounds.Fallback?.url === 'http://cp.cloudflare.com/generate_204' && globalOutbounds.Fallback?.interval === '3m' && (globalOutbounds.Fallback?.outbounds ?? []).includes('Sub-C') && !(globalOutbounds.Fallback?.outbounds ?? []).includes('direct'), JSON.stringify({ proxy: globalOutbounds.proxy, fallback: globalOutbounds.Fallback }))
+  await writeFile(path.join(OUT, 'compiled-global.json'), JSON.stringify(globalCfg, null, 2))
 
-  // 全局代理 / 仅直连 两种模式：保存后编译结果应写入无条件路由规则
-  for (const [label, outbound, file] of [['全局代理', 'proxy', 'compiled-global.json'], ['仅直连', 'direct', 'compiled-direct.json']]) {
+  // 直连模式：保存后编译结果应写入无条件直连路由
+  for (const [label, outbound, file] of [['直连模式', 'direct', 'compiled-direct.json']]) {
     await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes(${JSON.stringify(label)})); c?.querySelector('input[type=radio]')?.click(); })()`)
     await sleep(200)
     await clickBtn(null, '保存并应用')
@@ -360,11 +363,11 @@ try {
       if (hit && modeCfg?.route?.final === outbound) { okMode = true; break }
     }
     if (modeCfg) await writeFile(path.join(OUT, file), JSON.stringify(modeCfg, null, 2))
-    check(`${label}模式编译为无条件 → ${outbound}`, okMode, JSON.stringify((modeCfg?.route?.rules ?? []).slice(-2)).slice(0, 160))
+    check(`${label}编译为无条件 → ${outbound}`, okMode, JSON.stringify((modeCfg?.route?.rules ?? []).slice(-2)).slice(0, 160))
     await waitFor(`![...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '保存并应用')?.disabled`, 'save idle', 20000)
   }
-  // 切回绕过大陆模式，作为后续透明代理编译的基准
-  await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes('绕过大陆')); c?.querySelector('input[type=radio]')?.click(); })()`)
+  // 切回规则模式，作为后续透明代理编译的基准
+  await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes('规则模式')); c?.querySelector('input[type=radio]')?.click(); })()`)
   await sleep(200)
   await clickBtn(null, '保存并应用')
   for (let i = 0; i < 40; i++) {

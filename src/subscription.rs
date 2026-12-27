@@ -1224,7 +1224,15 @@ pub fn apply(
 ) -> ApiResult<MergeStats> {
     let mut stats = MergeStats::default();
     store.mutate(|cfg| {
+        let before: HashSet<String> = cfg.nodes.iter().map(|n| n.tag.clone()).collect();
         stats = merge_nodes(&mut cfg.nodes, source_id, parsed, prune);
+        let added: Vec<String> = cfg
+            .nodes
+            .iter()
+            .filter(|n| !before.contains(&n.tag))
+            .map(|n| n.tag.clone())
+            .collect();
+        policy::sync_groups_with_nodes(cfg, &added);
         Ok(())
     })?;
     Ok(stats)

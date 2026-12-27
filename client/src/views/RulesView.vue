@@ -29,9 +29,10 @@ import {
   CUSTOM_RULE_KINDS,
   DNS_DEFAULT_SERVER,
   DNS_FOREIGN_DEFAULT,
+  GROUP_META,
   MAX_DNS_UPSTREAMS,
   MODE_META,
-  RULE_ACTION_LABEL,
+  PROXY_GROUP,
   RULE_KIND_LABEL,
   buildPolicyForProfile,
   dnsUpstreamOf,
@@ -42,11 +43,12 @@ import {
   parseDnsForeignInput,
   parseDnsUpstreamInput,
   parseRuleProfile,
+  proxyNodes,
   requiredRuleSets,
+  ruleTargetLabel,
   saveAndApply,
   withDnsServers,
   type CustomRule,
-  type CustomRuleAction,
   type CustomRuleKind,
   type RouteMode,
   type RuleProfile,
@@ -71,12 +73,12 @@ const progress = ref('')
 const error = ref('')
 
 const modeOptions: { value: RouteMode; label: string; desc: string; icon: IconName }[] = (
-  ['bypass-cn', 'gfw', 'global', 'direct'] as RouteMode[]
+  ['rule', 'global', 'direct'] as RouteMode[]
 ).map((m) => ({
   value: m,
   label: MODE_META[m].label,
   desc: MODE_META[m].desc,
-  icon: ({ 'bypass-cn': 'globe', gfw: 'shield', global: 'proxy', direct: 'arrow-right' } as Record<RouteMode, IconName>)[m],
+  icon: ({ rule: 'shield', global: 'proxy', direct: 'arrow-right' } as Record<RouteMode, IconName>)[m],
 }))
 
 const kindOptions: { label: string; value: CustomRuleKind }[] = CUSTOM_RULE_KINDS.map((k) => ({
@@ -88,9 +90,29 @@ const networkOptions = [
   { label: 'UDP', value: 'udp' },
   { label: 'ICMP（仅 TUN / 1.13+）', value: 'icmp' },
 ]
-const actionOptions: { label: string; value: CustomRuleAction }[] = (
-  ['proxy', 'direct', 'block'] as CustomRuleAction[]
-).map((a) => ({ label: RULE_ACTION_LABEL[a], value: a }))
+
+/** Rule targets, Surge-style: DIRECT / REJECT, the node groups, then every
+ *  individual node. Rules can route straight to any of them. */
+const targetOptions = computed<{ label: string; value: string }[]>(() => {
+  const opts: { label: string; value: string }[] = [
+    { label: '直连（DIRECT）', value: 'direct' },
+    { label: '拦截（REJECT）', value: 'block' },
+  ]
+  const p = policy.value
+  if (p) {
+    for (const g of p.groups ?? []) {
+      const meta = GROUP_META[g.tag]
+      opts.push({
+        label: meta ? `${meta.label}（${g.tag}）` : `节点组 · ${g.tag}`,
+        value: g.tag,
+      })
+    }
+    for (const n of proxyNodes(p)) {
+      opts.push({ label: `节点 · ${n.tag}`, value: n.tag })
+    }
+  }
+  return opts
+})
 
 /** Input placeholder per custom rule kind. */
 const RULE_PLACEHOLDER: Record<CustomRuleKind, string> = {
@@ -452,11 +474,23 @@ function setLan(v: boolean): void {
   profile.value = { ...profile.value, lanDirect: v }
 }
 
+type BuiltinTargetKey =
+  | 'lanOutbound'
+  | 'adsOutbound'
+  | 'cnDomainOutbound'
+  | 'cnIpOutbound'
+  | 'finalOutbound'
+
+function setBuiltinTarget(key: BuiltinTargetKey, value: string): void {
+  if (!profile.value) return
+  profile.value = { ...profile.value, [key]: value }
+}
+
 /* ------------------------------ custom rules ----------------------------- */
-const newRule = ref<{ kind: CustomRuleKind; value: string; action: CustomRuleAction }>({
+const newRule = ref<{ kind: CustomRuleKind; value: string; action: string }>({
   kind: 'domain_suffix',
   value: '',
-  action: 'proxy',
+  action: PROXY_GROUP,
 })
 const ruleError = ref('')
 watch(
@@ -626,6 +660,14 @@ function addRule(): void {
 
 function ruleValueLabel(r: CustomRule): string {
   return r.kind === 'ip_is_private' ? '私有 / 局域网地址' : r.value
+}
+
+function setCustomTarget(id: string, target: string): void {
+  if (!profile.value) return
+  profile.value = {
+    ...profile.value,
+    custom: profile.value.custom.map((r) => (r.id === id ? { ...r, action: target } : r)),
+  }
 }
 
 function removeRule(id: string): void {
@@ -960,7 +1002,7 @@ async function checkDnsUpstream(): Promise<void> {
       <section class="panel" style="margin-bottom: 16px">
         <div class="panel-head">
           <span class="panel-title">分流模式</span>
-          <span class="panel-sub">选一种最接近你需求的模式，内置规则会自动组合</span>
+          <span class="panel-sub">规则模式按规则分流，全局代理全部走所选出口，直连模式全部直连</span>
         </div>
         <div class="mode-grid" role="radiogroup" aria-label="分流模式">
           <label
@@ -991,26 +1033,124 @@ async function checkDnsUpstream(): Promise<void> {
         <section class="panel">
           <div class="panel-head">
             <span class="panel-title">内置规则</span>
-            <span class="panel-sub">始终生效的额外规则，可单独开关</span>
+            <span class="panel-sub">规则集默认直连（DIRECT）/ 去广告 REJECT；每条规则的出口都可改选某个节点或节点组</span>
           </div>
           <div class="toggle-list">
-            <div class="toggle-row">
-              <ToggleSwitch
-                :model-value="profile.lanDirect"
-                label="局域网 / 私有地址直连"
-                title="私有 IP 与局域网地址不经过代理"
-                @update:model-value="setLan"
+            <div class="toggle-row builtin-rule-row">
+              <div class="builtin-rule-main">
+                <ToggleSwitch
+                  :model-value="profile.lanDirect"
+                  label="局域网 / 私有地址直连"
+                  title="私有 IP 与局域网地址不经过代理"
+                  @update:model-value="setLan"
+                />
+                <span class="field-hint">192.168.x.x、10.x.x.x、127.0.0.1 等地址；默认直连（DIRECT）</span>
+              </div>
+              <Select
+                input-id="builtin-lan-target"
+                class="rule-target-select"
+                :model-value="profile.lanOutbound"
+                :options="targetOptions"
+                option-label="label"
+                option-value="value"
+                :disabled="!profile.lanDirect"
+                aria-label="局域网 / 私有地址规则的出口"
+                @update:model-value="(v: string) => setBuiltinTarget('lanOutbound', v)"
               />
-              <span class="field-hint">192.168.x.x、10.x.x.x、127.0.0.1 等地址直连</span>
             </div>
-            <div class="toggle-row">
-              <ToggleSwitch
-                :model-value="profile.adsBlock"
-                label="广告拦截"
-                title="命中广告域名的连接直接拒绝"
-                @update:model-value="setAds"
+            <div class="toggle-row builtin-rule-row">
+              <div class="builtin-rule-main">
+                <ToggleSwitch
+                  :model-value="profile.adsBlock"
+                  label="广告拦截"
+                  title="命中广告域名的连接直接拒绝"
+                  @update:model-value="setAds"
+                />
+                <span class="field-hint">广告域名规则集 geosite-category-ads-all；默认 REJECT（拦截）</span>
+              </div>
+              <Select
+                input-id="builtin-ads-target"
+                class="rule-target-select"
+                :model-value="profile.adsOutbound"
+                :options="targetOptions"
+                option-label="label"
+                option-value="value"
+                :disabled="!profile.adsBlock"
+                aria-label="广告拦截规则的出口"
+                @update:model-value="(v: string) => setBuiltinTarget('adsOutbound', v)"
               />
-              <span class="field-hint">广告域名直接拦截，不消耗流量</span>
+            </div>
+            <template v-if="profile.mode === 'rule'">
+              <div class="toggle-row builtin-rule-row">
+                <div class="builtin-rule-main">
+                  <span class="field-label">大陆域名规则集（geosite-cn）</span>
+                  <span class="field-hint">命中大陆域名列表的连接；默认直连（DIRECT）</span>
+                </div>
+                <Select
+                  input-id="builtin-cn-domain-target"
+                  class="rule-target-select"
+                  :model-value="profile.cnDomainOutbound"
+                  :options="targetOptions"
+                  option-label="label"
+                  option-value="value"
+                  aria-label="大陆域名规则的出口"
+                  @update:model-value="(v: string) => setBuiltinTarget('cnDomainOutbound', v)"
+                />
+              </div>
+              <div class="toggle-row builtin-rule-row">
+                <div class="builtin-rule-main">
+                  <span class="field-label">大陆 IP 规则集（geoip-cn）</span>
+                  <span class="field-hint">命中大陆 IP 列表的连接；默认直连（DIRECT）</span>
+                </div>
+                <Select
+                  input-id="builtin-cn-ip-target"
+                  class="rule-target-select"
+                  :model-value="profile.cnIpOutbound"
+                  :options="targetOptions"
+                  option-label="label"
+                  option-value="value"
+                  aria-label="大陆 IP 规则的出口"
+                  @update:model-value="(v: string) => setBuiltinTarget('cnIpOutbound', v)"
+                />
+              </div>
+              <div class="toggle-row builtin-rule-row">
+                <div class="builtin-rule-main">
+                  <span class="field-label">默认出站（未命中以上规则）</span>
+                  <span class="field-hint">规则模式兜底：其余流量走这里；默认「全球加速」proxy 节点组</span>
+                </div>
+                <Select
+                  input-id="rule-final-target"
+                  class="rule-target-select"
+                  :model-value="profile.finalOutbound"
+                  :options="targetOptions"
+                  option-label="label"
+                  option-value="value"
+                  aria-label="规则模式默认出站"
+                  @update:model-value="(v: string) => setBuiltinTarget('finalOutbound', v)"
+                />
+              </div>
+            </template>
+            <div v-else-if="profile.mode === 'global'" class="toggle-row builtin-rule-row">
+              <div class="builtin-rule-main">
+                <span class="field-label">全局出口</span>
+                <span class="field-hint">全局代理：未命中上面规则的流量都走这里；默认「全球加速」proxy 节点组</span>
+              </div>
+              <Select
+                input-id="rule-final-target"
+                class="rule-target-select"
+                :model-value="profile.finalOutbound"
+                :options="targetOptions"
+                option-label="label"
+                option-value="value"
+                aria-label="全局代理出口"
+                @update:model-value="(v: string) => setBuiltinTarget('finalOutbound', v)"
+              />
+            </div>
+            <div v-else class="toggle-row builtin-rule-row">
+              <div class="builtin-rule-main">
+                <span class="field-label">直连模式</span>
+                <span class="field-hint">除局域网直连与广告拦截外，所有流量直连（DIRECT）</span>
+              </div>
             </div>
           </div>
           <div class="ruleset-list">
@@ -1046,7 +1186,7 @@ async function checkDnsUpstream(): Promise<void> {
         <section class="panel">
           <div class="panel-head">
             <span class="panel-title">自定义规则</span>
-            <span class="panel-sub">排在内置规则之前，命中即按所选动作处理</span>
+            <span class="panel-sub">排在内置规则之前，命中即按所选节点 / 节点组 / DIRECT / REJECT 处理</span>
           </div>
           <div class="custom-rule-form">
             <div class="field">
@@ -1097,11 +1237,11 @@ async function checkDnsUpstream(): Promise<void> {
               />
             </div>
             <div class="field">
-              <label class="field-label" for="rule-action">动作</label>
+              <label class="field-label" for="rule-action">出口（节点 / 节点组）</label>
               <Select
                 input-id="rule-action"
                 v-model="newRule.action"
-                :options="actionOptions"
+                :options="targetOptions"
                 option-label="label"
                 option-value="value"
               />
@@ -1115,9 +1255,15 @@ async function checkDnsUpstream(): Promise<void> {
               <span class="badge info">{{ RULE_KIND_LABEL[r.kind] }}</span>
               <span class="mono custom-value">{{ ruleValueLabel(r) }}</span>
               <span class="spacer"></span>
-              <span class="badge" :class="r.action === 'proxy' ? 'ok' : r.action === 'block' ? 'bad' : 'info'">
-                {{ RULE_ACTION_LABEL[r.action] }}
-              </span>
+              <Select
+                class="rule-target-select custom-target-select"
+                :model-value="r.action"
+                :options="targetOptions"
+                option-label="label"
+                option-value="value"
+                :aria-label="`${ruleValueLabel(r)} 的出口`"
+                @update:model-value="(v: string) => setCustomTarget(r.id, v)"
+              />
               <Button class="btn btn-sm btn-danger" label="删除" @click="removeRule(r.id)" />
             </div>
           </div>
@@ -1125,7 +1271,7 @@ async function checkDnsUpstream(): Promise<void> {
           <div v-if="profile.others.length" class="other-rules">
             <div class="field-label" style="margin-bottom: 6px">保留的已有规则</div>
             <div v-for="r in profile.others" :key="r.id" class="custom-row">
-              <span class="badge info">{{ r.outbound }}</span>
+              <span class="badge info">{{ ruleTargetLabel(r.outbound) }}</span>
               <span class="custom-value">{{ r.name || '未命名规则' }}</span>
               <span class="spacer"></span>
               <Button class="btn btn-sm btn-danger" label="删除" @click="removeOther(r.id)" />

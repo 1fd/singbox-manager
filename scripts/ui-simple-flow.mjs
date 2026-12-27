@@ -481,6 +481,92 @@ try {
     JSON.stringify(manual?.extra ?? {}),
   )
 
+  // node groups: a new node joins both `proxy` (selector) and `Fallback` (urltest)
+  const groupsOf = (p) => Object.fromEntries((p.groups ?? []).map((g) => [g.tag, g]))
+  let gr = groupsOf(pol)
+  check(
+    '新节点自动加入「全球加速」proxy 与「自动选择」Fallback 节点组',
+    gr.proxy?.members.includes('Manual-1') &&
+      gr.Fallback?.members.includes('Manual-1') &&
+      !gr.Fallback?.members.includes('direct'),
+    JSON.stringify({ proxy: gr.proxy?.members, Fallback: gr.Fallback?.members }),
+  )
+  check(
+    'Fallback 为自动测速组并使用 Cloudflare 204 测试地址',
+    gr.Fallback?.strategy === 'urltest' &&
+      gr.Fallback?.url === 'http://cp.cloudflare.com/generate_204' &&
+      gr.proxy?.strategy === 'selector' &&
+      gr.proxy?.default === 'Fallback',
+    JSON.stringify({ proxy: gr.proxy, fallback: gr.Fallback }),
+  )
+  await waitFor(`document.querySelectorAll('.node-group-card').length === 2`, 'node group cards')
+  await waitFor(
+    `!!document.querySelector('.node-group-card[data-group="proxy"] .group-chip-x[aria-label*="Manual-1"]')`,
+    'manual node chip in proxy group',
+  )
+  const groupUi = await evaluate(`JSON.stringify({
+    cards: [...document.querySelectorAll('.node-group-card')].map((c) => c.dataset.group),
+    proxyText: document.querySelector('.node-group-card[data-group="proxy"]')?.textContent ?? '',
+    fallbackText: document.querySelector('.node-group-card[data-group="Fallback"]')?.textContent ?? '',
+    draggable: [...document.querySelectorAll('.node-row')].every((r) => r.getAttribute('draggable') === 'true'),
+  })`)
+  const gu = JSON.parse(groupUi)
+  check(
+    '节点页展示节点组卡片（proxy / Fallback）且节点可拖动',
+    gu.cards.join(',') === 'proxy,Fallback' &&
+      gu.proxyText.includes('全球加速') &&
+      gu.proxyText.includes('Manual-1') &&
+      gu.fallbackText.includes('自动选择最快节点') &&
+      gu.fallbackText.includes('cp.cloudflare.com/generate_204') &&
+      gu.fallbackText.includes('Manual-1') &&
+      gu.draggable,
+    groupUi,
+  )
+
+  // remove Manual-1 from `proxy` via chip ×, then drag it back in
+  const removed = await evaluate(`(() => {
+    const btn = document.querySelector('.node-group-card[data-group="proxy"] .group-chip-x[aria-label*="Manual-1"]');
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`)
+  if (!removed) throw new Error('proxy group remove button for Manual-1 not found')
+  pol = await waitApi(
+    'node removed from proxy group',
+    (p) => !(p.groups ?? []).find((g) => g.tag === 'proxy')?.members.includes('Manual-1'),
+  )
+  gr = groupsOf(pol)
+  check(
+    '节点组卡片 × 可把节点移出 proxy 组（仍保留在 Fallback）',
+    !gr.proxy.members.includes('Manual-1') && gr.Fallback.members.includes('Manual-1'),
+    JSON.stringify({ proxy: gr.proxy.members, Fallback: gr.Fallback.members }),
+  )
+  await waitFor(
+    `!document.querySelector('.node-group-card[data-group="proxy"] .group-chip-x[aria-label*="Manual-1"]') && !document.querySelector('.group-chip-x:disabled')`,
+    'group card refreshed',
+  )
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.node-row')].find((r) => r.textContent.includes('Manual-1'));
+    const card = document.querySelector('.node-group-card[data-group="proxy"]');
+    if (!row || !card) return false;
+    const dt = new DataTransfer();
+    row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    card.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    card.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    row.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    return true;
+  })()`)
+  pol = await waitApi(
+    'node dragged into proxy group',
+    (p) => (p.groups ?? []).find((g) => g.tag === 'proxy')?.members.includes('Manual-1'),
+  )
+  check(
+    '拖动节点到节点组卡片可重新加入 proxy 组',
+    groupsOf(pol).proxy.members.includes('Manual-1'),
+    JSON.stringify(groupsOf(pol).proxy.members),
+  )
+  await waitFor(`!document.querySelector('.group-chip-x:disabled')`, 'drag apply finished')
+
   // 3) use node
   await waitFor(`[...document.querySelectorAll('.node-row')].some((r) => r.textContent.includes('Manual-1'))`, 'manual row')
   await clickRowButton('Manual-1', '使用')
@@ -538,53 +624,79 @@ try {
     checked: document.querySelector('.mode-card input:checked')?.value,
   })`)
   const m = JSON.parse(modes)
-  check('四种分流模式可选', m.count === 4 && m.labels.join(',') === '绕过大陆,GFW 列表,全局代理,仅直连', JSON.stringify(m))
+  check(
+    '三种分流模式可选（规则模式 / 全局代理 / 直连模式）',
+    m.count === 3 && m.labels.join(',') === '规则模式,全局代理,直连模式' && m.checked === 'rule',
+    JSON.stringify(m),
+  )
 
-  // 绕过大陆 + 广告拦截 + custom rule + port + lan
-  await clickMode('绕过大陆')
+  // 规则模式 + 广告拦截 + 自定义规则（直连 / 指定节点）+ 内置规则改出口
+  await clickMode('规则模式')
   await toggleSwitch('广告拦截', true)
   await setInput('rule-value', 'example.org')
-  await pickSelect('rule-action', '直连')
+  await pickSelect('rule-action', '直连（DIRECT）')
   await clickText('.btn', '添加')
   await waitFor(`[...document.querySelectorAll('.custom-row')].some((r) => r.textContent.includes('example.org'))`, 'custom rule row')
+  await setInput('rule-value', 'example.net')
+  await pickSelect('rule-action', '节点 · Manual-1')
+  await clickText('.btn', '添加')
+  await waitFor(`[...document.querySelectorAll('.custom-row')].some((r) => r.textContent.includes('example.net'))`, 'custom node rule row')
+  await pickSelect('builtin-cn-domain-target', '自动选择最快节点（Fallback）')
   await clickText('.btn', '保存并应用')
   pol = await waitApi(
-    'bypass-cn applied',
+    'rule mode applied',
     (p) =>
       p.settings.default_outbound === 'proxy' &&
-      p.rules.some((r) => r.name === '内置·大陆域名直连' && r.enabled),
+      p.rules.some((r) => r.name === '内置·大陆域名直连' && r.enabled && r.outbound === 'Fallback'),
   )
   const rules1 = Object.fromEntries(pol.rules.map((r) => [r.name, r]))
-  check('绕过大陆模式写入大陆域名/IP 直连规则', !!rules1['内置·大陆域名直连'] && !!rules1['内置·大陆IP直连'])
-  check('广告拦截开关生效', rules1['内置·广告拦截']?.enabled === true && rules1['内置·广告拦截']?.outbound === 'block')
-  check('局域网直连默认开启', rules1['内置·局域网直连']?.enabled === true)
   check(
-    '自定义规则写入且排在前面',
-    pol.rules[0].outbound === 'direct' && JSON.stringify(pol.rules[0].conditions) === JSON.stringify({ domain_suffix: ['example.org'] }),
-    JSON.stringify(pol.rules[0]),
+    '规则模式写入大陆域名 / IP 规则且默认直连',
+    rules1['内置·大陆域名直连']?.outbound === 'Fallback' && rules1['内置·大陆IP直连']?.outbound === 'direct',
+    JSON.stringify({ cnDomain: rules1['内置·大陆域名直连'], cnIp: rules1['内置·大陆IP直连'] }),
+  )
+  check('广告拦截开关生效（REJECT）', rules1['内置·广告拦截']?.enabled === true && rules1['内置·广告拦截']?.outbound === 'block')
+  check(
+    '局域网直连默认开启（DIRECT）',
+    rules1['内置·局域网直连']?.enabled === true && rules1['内置·局域网直连']?.outbound === 'direct',
+  )
+  check(
+    '自定义规则可按 Surge 风格指定直连或具体节点',
+    pol.rules[0]?.outbound === 'direct' &&
+      JSON.stringify(pol.rules[0]?.conditions) === JSON.stringify({ domain_suffix: ['example.org'] }) &&
+      pol.rules[1]?.outbound === 'Manual-1' &&
+      JSON.stringify(pol.rules[1]?.conditions) === JSON.stringify({ domain_suffix: ['example.net'] }),
+    JSON.stringify(pol.rules.slice(0, 2)),
   )
   check('默认出口为代理组', pol.settings.default_outbound === 'proxy')
   const compiled = (await api('/api/v1/policy/compiled')).data
-  const route = compiled?.config?.route ?? {}
+  const cfg0 = compiled?.config ?? compiled
+  const route = cfg0?.route ?? {}
   const ruleSets = (route.rule_set ?? []).map((r) => r.tag)
+  const outbounds0 = Object.fromEntries((cfg0?.outbounds ?? []).map((o) => [o.tag, o]))
   check(
     '编译结果包含所需规则集与拦截动作',
     ['geosite-cn', 'geoip-cn', 'geosite-category-ads-all'].every((t) => ruleSets.includes(t)) &&
       (route.rules ?? []).some((r) => r.action === 'reject'),
     JSON.stringify(ruleSets),
   )
-  check('编译结果 final 为 proxy', route.final === 'proxy', String(route.final))
-
-  // GFW 列表
-  await clickMode('GFW 列表')
-  await clickText('.btn', '保存并应用')
-  pol = await waitApi(
-    'gfw applied',
-    (p) => p.rules.some((r) => r.name === '内置·国外域名代理') && p.settings.default_outbound === 'direct',
+  check(
+    '编译结果中规则可指向具体节点与节点组',
+    (route.rules ?? []).some((r) => r.outbound === 'Manual-1') &&
+      (route.rules ?? []).some((r) => r.outbound === 'Fallback'),
+    JSON.stringify((route.rules ?? []).map((r) => r.outbound)),
   )
-  const gfwRule = pol.rules.find((r) => r.name === '内置·国外域名代理')
-  check('GFW 列表模式：非大陆域名走代理且默认直连', gfwRule?.invert === true && gfwRule?.outbound === 'proxy' && pol.settings.default_outbound === 'direct')
-  check('GFW 模式移除绕过大陆规则', !pol.rules.some((r) => r.name === '内置·大陆域名直连'))
+  check(
+    '编译结果包含 selector 与 urltest 节点组（含测试地址）',
+    outbounds0.proxy?.type === 'selector' &&
+      outbounds0.proxy?.default === 'Manual-1' &&
+      outbounds0.Fallback?.type === 'urltest' &&
+      outbounds0.Fallback?.url === 'http://cp.cloudflare.com/generate_204' &&
+      (outbounds0.Fallback?.outbounds ?? []).includes('Manual-1') &&
+      !(outbounds0.Fallback?.outbounds ?? []).includes('direct'),
+    JSON.stringify({ proxy: outbounds0.proxy, fallback: outbounds0.Fallback }),
+  )
+  check('编译结果 final 为 proxy', route.final === 'proxy', String(route.final))
 
   // 全局代理
   await clickMode('全局代理')
@@ -593,16 +705,32 @@ try {
     'global applied',
     (p) => p.rules.some((r) => r.name === '内置·全局代理') && p.settings.default_outbound === 'proxy',
   )
-  check('全局代理模式写入兜底代理规则', pol.rules.some((r) => r.name === '内置·全局代理'))
+  check('全局代理模式写入兜底代理规则', pol.rules.some((r) => r.name === '内置·全局代理' && r.outbound === 'proxy'))
+  check(
+    '全局代理模式移除大陆域名 / IP 规则',
+    !pol.rules.some((r) => r.name === '内置·大陆域名直连' || r.name === '内置·大陆IP直连'),
+  )
 
-  // 仅直连
-  await clickMode('仅直连')
+  // 全局代理可把出口改为指定节点
+  await pickSelect('rule-final-target', '节点 · Manual-1')
+  await clickText('.btn', '保存并应用')
+  pol = await waitApi(
+    'global node target applied',
+    (p) =>
+      p.settings.default_outbound === 'Manual-1' &&
+      p.rules.some((r) => r.name === '内置·全局代理' && r.outbound === 'Manual-1'),
+  )
+  check('全局代理可把出口改为指定节点', pol.settings.default_outbound === 'Manual-1', pol.settings.default_outbound)
+
+  // 直连模式
+  await clickMode('直连模式')
   await clickText('.btn', '保存并应用')
   pol = await waitApi(
     'direct applied',
     (p) => p.rules.some((r) => r.name === '内置·直连') && p.settings.default_outbound === 'direct',
   )
-  check('仅直连模式写入兜底直连规则', pol.rules.some((r) => r.name === '内置·直连'))
+  check('直连模式写入兜底直连规则', pol.rules.some((r) => r.name === '内置·直连' && r.outbound === 'direct'))
+  check('直连模式移除全局代理规则', !pol.rules.some((r) => r.name === '内置·全局代理'))
 
   /* --------------------------- password validation ----------------------- */
   phase = 'password'
@@ -626,7 +754,17 @@ try {
   await clickRowButton('Manual-1', '删除')
   pol = await waitApi('node deleted', (p) => !p.nodes.some((n) => n.tag === 'Manual-1'))
   check('删除节点后从代理组移除', !pol.groups[0].members.includes('Manual-1'), JSON.stringify(pol.groups[0].members))
-  check('删除当前节点后自动回退到可用节点', pol.groups[0].default === '01-IPLC', pol.groups[0].default)
+  check(
+    '删除节点后从 Fallback 自动选择组移除',
+    !(pol.groups.find((g) => g.tag === 'Fallback')?.members ?? []).includes('Manual-1'),
+    JSON.stringify(pol.groups.find((g) => g.tag === 'Fallback')?.members),
+  )
+  check('删除当前节点后自动回退到 Fallback 自动选择组', pol.groups[0].default === 'Fallback', pol.groups[0].default)
+  check(
+    '指向已删除节点的规则改走 proxy 组',
+    pol.rules.find((r) => r.name === '自定义·example.net')?.outbound === 'proxy',
+    JSON.stringify(pol.rules.find((r) => r.name === '自定义·example.net') ?? {}),
+  )
 
   /* ----------------------------- redirects ------------------------------- */
   phase = 'redirects'

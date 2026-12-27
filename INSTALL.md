@@ -125,7 +125,7 @@ systemd 服务文件：`/etc/systemd/system/singbox-manager.service`，`WorkingD
    - 国内下载慢可在「系统设置 → 下载加速」中切换 GitHub 镜像（如 `ghfast.top` / `gh-proxy.com` / `ghproxy.net` 或自定义前缀）；
    - 也可按第 5 节手动安装。
 4. **导入节点/订阅**：在「节点」页粘贴分享链接（vless / vmess / trojan / ss / hysteria2 / tuic）、订阅 URL 或手动添加节点。
-5. **配置规则与 DNS**：在「规则与设置」页选择分流模式（全局代理 / 绕过大陆 / 仅代理被墙 / 直连）、内置规则集、自定义规则、DNS 上游（国内/国外各最多 5 个）。国内 DNS 默认 `223.5.5.5`，国外默认 `https://1.1.1.1`（经代理）。
+5. **配置规则与 DNS**：在「规则与设置」页选择分流模式（**规则模式**：大陆域名 / IP 默认直连、广告默认 REJECT、其余走默认出站；**全局代理**：全部走所选出口；**直连模式**：全部直连），并可逐条修改内置规则（局域网直连、广告拦截、大陆域名、大陆 IP、默认出站）与自定义规则的出口——可选 `DIRECT`、`REJECT`、节点组（「全球加速」`proxy` / 「自动选择最快节点」`Fallback`）或任意具体节点。节点页上方有两个节点组卡片，把节点拖进去即可加入，点成员芯片的 `×` 可移出；`Fallback` 使用 `http://cp.cloudflare.com/generate_204` 自动选择延迟最低的节点。DNS 上游国内/国外各最多 5 个，国内默认 `223.5.5.5`，国外默认 `https://1.1.1.1`（经代理）。
 6. **安装 Geo 数据与规则集**：在「规则与设置」中安装内置规则集（`geosite-cn`、`geoip-cn`、`geosite-category-ads-all`）或按分类安装 `.srs`，可设置定时在线更新间隔（默认关闭，仅手动）。自定义规则集支持 `.srs`、`.json` 以及 Surge `RULE-SET` / `DOMAIN-SET` 文本（`.conf` / `.list` / `.txt`，格式选「Surge 规则集（自动转换）」或自动识别），面板下载后会自动转换为 sing-box 源规则集再注入配置；其中 `GEOIP`、`RULE-SET`、`FINAL`、`AND/OR/NOT`、`USER-AGENT` 等无法在源规则集内表达的行会被忽略（需要 GeoIP 请直接引用内置 `geoip-cn`）。
 7. **应用配置**：保存策略后点击「应用」，面板编译 `config.json`、校验并重启 sing-box；在「概览」页可查看实时连接、流量、内存与延迟。
 8. **透明代理（可选）**：在「系统设置 → 透明代理」选择 TUN / TPROXY / Redirect 模式并应用。透明代理依赖 `nftables` 与 `iproute2`：

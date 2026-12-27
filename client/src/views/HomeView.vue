@@ -25,8 +25,11 @@ import {
 } from '@/api/runtime'
 import { clockLabelSecs, fmtBytes, fmtNumber, fmtRate } from '@/api/format'
 import {
+  GROUP_META,
   MODE_META,
+  PROXY_GROUP,
   fetchPolicy,
+  groupLabel,
   parseRuleProfile,
   saveAndApply,
   setCurrentNodeInPolicy,
@@ -211,13 +214,19 @@ const kernelMemLabel = computed(() => {
 const profile = computed<RuleProfile | null>(() => (policy.value ? parseRuleProfile(policy.value) : null))
 const modeInfo = computed(() => (profile.value ? MODE_META[profile.value.mode] : null))
 
-const proxyGroup = computed(() => policy.value?.groups.find((g) => g.tag === 'proxy') ?? null)
+const proxyGroup = computed(() => policy.value?.groups.find((g) => g.tag === PROXY_GROUP) ?? null)
 const currentTag = computed(() => proxyGroup.value?.default || 'direct')
+const currentGroup = computed(() => policy.value?.groups.find((g) => g.tag === currentTag.value) ?? null)
 
 const nodeOptions = computed(() => {
   const members = proxyGroup.value?.members ?? ['direct']
   return members.map((tag) => ({
-    label: tag === 'direct' ? '直连（不使用代理）' : tag,
+    label:
+      tag === 'direct'
+        ? '直连（不使用代理）'
+        : GROUP_META[tag]
+          ? `${groupLabel(tag)}（${tag}）`
+          : tag,
     value: tag,
   }))
 })
@@ -225,16 +234,22 @@ const nodeOptions = computed(() => {
 const currentNode = computed(() => policy.value?.nodes.find((n) => n.tag === currentTag.value) ?? null)
 const currentNodeLabel = computed(() => {
   if (currentTag.value === 'direct') return '直连'
+  const g = currentGroup.value
+  if (g) return `${groupLabel(g.tag)}（${g.tag}）· ${g.strategy === 'selector' ? '当前选择 ' + (g.default || '—') : g.url || '自动选择'}`
   const n = currentNode.value
   return n ? `${n.tag} · ${n.type} ${n.server}:${n.server_port}` : currentTag.value
 })
 
 const proxyType = computed(() => {
   if (currentTag.value === 'direct') return 'direct'
+  const g = currentGroup.value
+  if (g) return g.strategy
   return currentNode.value?.type || '—'
 })
 const proxyAddress = computed(() => {
   if (currentTag.value === 'direct') return '本机直连'
+  const g = currentGroup.value
+  if (g) return g.strategy === 'urltest' || g.strategy === 'fallback' ? '自动选择最快节点' : '节点组'
   const n = currentNode.value
   return n ? `${n.server}:${n.server_port}` : '—'
 })
@@ -246,7 +261,7 @@ async function changeCurrent(tag: string | undefined): Promise<void> {
     const next = setCurrentNodeInPolicy(policy.value, tag)
     const { policy: saved, outcome } = await saveAndApply(next, '切换当前节点')
     policy.value = saved
-    if (outcome.ok) toast.success(`当前节点已切换为 ${tag === 'direct' ? '直连' : tag}`)
+    if (outcome.ok) toast.success(`当前节点已切换为 ${tag === 'direct' ? '直连' : GROUP_META[tag] ? groupLabel(tag) : tag}`)
     else toast.error(`已保存，但应用失败：${outcome.message}`)
     window.setTimeout(() => void loadStatus(), 800)
   } catch (e) {

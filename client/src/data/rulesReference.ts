@@ -64,9 +64,10 @@ export const RULE_REFERENCE: RefSection[] = [
     intro:
       '面板首次启动后的默认策略与默认样式。下面每一项都可以在「规则与设置」或「系统设置」中修改，修改后点击「保存并应用」生效。',
     defaults: [
-      { label: '分流模式', value: '全局代理', badge: '默认', tone: 'default', hint: '所有流量走当前代理节点；局域网 / 私有地址直连仍单独生效' },
-      { label: '局域网 / 私有地址', value: '直连', badge: '开启', tone: 'on', hint: 'ip_is_private → direct' },
-      { label: '广告拦截', value: '关闭', badge: '关闭', tone: 'off', hint: '开启后 geosite-category-ads-all → reject' },
+      { label: '分流模式', value: '规则模式', badge: '默认', tone: 'default', hint: '大陆域名 / IP 直连、广告拦截，其余走默认出站（默认 proxy 节点组）；每条规则都可改走指定节点或节点组' },
+      { label: '节点组', value: '全球加速（proxy）+ 自动选择（Fallback）', badge: '默认', tone: 'default', hint: 'proxy 为手动选择组；Fallback 用 http://cp.cloudflare.com/generate_204 延迟自动选最快节点；节点可拖入节点组' },
+      { label: '局域网 / 私有地址', value: '直连（DIRECT）', badge: '开启', tone: 'on', hint: 'ip_is_private → direct，可在内置规则里改走指定节点或节点组' },
+      { label: '广告拦截', value: '拦截（REJECT）', badge: '开启', tone: 'on', hint: 'geosite-category-ads-all → reject（block），可改走指定节点或节点组' },
       { label: 'IPv6 解析', value: '关闭（IPv4 优先）', badge: '关闭', tone: 'off', hint: 'dns.strategy = prefer_ipv4，避免 IPv4-only 主机拨 AAAA 失败' },
       { label: '流量嗅探', value: '开启', badge: '开启', tone: 'on', hint: '自动插入 action: sniff 规则识别域名' },
       { label: '自定义规则', value: '无', badge: '默认', tone: 'default', hint: '自定义规则排在内置规则之前，命中即停' },
@@ -83,9 +84,9 @@ export const RULE_REFERENCE: RefSection[] = [
         title: '默认规则集（内置，首次使用需在线下载）',
         desc: '内置规则集随分流模式、开关与 DNS 分流按需引用；已安装时以本地 .srs 注入，未安装时编译期回退为远程定义。',
         rows: [
-          { name: 'geosite-cn', field: 'geosite-cn.srs', value: '域名列表', desc: '大陆域名列表；DNS 分流始终引用它区分国内 / 国外域名，「绕过大陆」用于直连，「GFW 列表」反转后用于代理。' },
-          { name: 'geoip-cn', field: 'geoip-cn.srs', value: 'IP 列表', desc: '大陆 IP 段；仅在「绕过大陆」模式下引用，命中则直连。' },
-          { name: 'geosite-category-ads-all', field: 'geosite-category-ads-all.srs', value: '广告域名', desc: '仅在开启「广告拦截」时引用，命中后编译为 action: reject。' },
+          { name: 'geosite-cn', field: 'geosite-cn.srs', value: '域名列表', desc: '大陆域名列表；DNS 分流始终引用它区分国内 / 国外域名，规则模式下默认直连（DIRECT），可在规则里改走指定节点或节点组。' },
+          { name: 'geoip-cn', field: 'geoip-cn.srs', value: 'IP 列表', desc: '大陆 IP 段；规则模式下默认直连（DIRECT），可在规则里改走指定节点或节点组。' },
+          { name: 'geosite-category-ads-all', field: 'geosite-category-ads-all.srs', value: '广告域名', desc: '开启「广告拦截」时引用，默认 REJECT（action: reject），也可改走指定节点或节点组。' },
         ],
       },
       {
@@ -99,7 +100,7 @@ export const RULE_REFERENCE: RefSection[] = [
       },
     ],
     notes: [
-      '默认策略只包含「局域网 / 私有地址直连」一条内置规则（ip_is_private → direct），其余流量由 route.final 决定（默认 proxy，即全局代理）。',
+      '默认策略为「规则模式」：局域网直连 → 广告拦截（REJECT）→ 大陆域名直连 → 大陆 IP 直连，其余流量由 route.final 决定（默认 proxy 节点组）。',
       '其余标签页是 sing-box 官方文档整理出来的字段速查，用于编写自定义规则与自定义规则集时对照。',
     ],
   },
@@ -110,29 +111,23 @@ export const RULE_REFERENCE: RefSection[] = [
       '面板不会让你手写整份 sing-box 配置，而是按「分流模式 + 开关 + 自定义规则 + DNS 分流」生成 route.rules / dns.rules。下面是每种选择实际编译出的规则与顺序。',
     groups: [
       {
-        title: '四种分流模式',
-        desc: '自定义规则永远排在最前；下表的「内置」规则按固定顺序追加在自定义规则之后。',
+        title: '三种分流模式',
+        desc: '自定义规则永远排在最前；下表的「内置」规则按固定顺序追加在自定义规则之后。每条规则的出口都可以单独指定为 DIRECT / REJECT / 某个节点 / 某个节点组（proxy、Fallback 或自定义节点组）。',
         rows: [
           {
-            name: '绕过大陆',
-            field: 'bypass-cn',
-            value: 'geosite-cn → direct；geoip-cn → direct；final = proxy',
-            desc: '国内域名与国内 IP 直连，其余流量走代理。需要 geosite-cn 与 geoip-cn 两个规则集。',
-          },
-          {
-            name: 'GFW 列表',
-            field: 'gfw',
-            value: 'rule_set: [geosite-cn] + invert → proxy；final = direct',
-            desc: '非大陆域名走代理，其余流量直连（invert 表示「不匹配 geosite-cn 的连接」）。',
+            name: '规则模式',
+            field: 'rule',
+            value: 'geosite-cn → DIRECT；geoip-cn → DIRECT；final = 默认出站（默认 proxy）',
+            desc: '按规则分流：大陆域名与大陆 IP 默认直连，广告默认 REJECT，其余流量走默认出站。每条内置规则与自定义规则都能改走指定节点或节点组。',
           },
           {
             name: '全局代理',
             field: 'global',
-            value: '无条件规则 → proxy；final = proxy',
-            desc: '所有流量走当前节点；局域网直连与广告拦截开关仍单独生效。',
+            value: '无条件规则 → 所选出口（默认 proxy）；final = 同一出口',
+            desc: '所有流量走所选节点或节点组（默认「全球加速」proxy）；局域网直连与广告拦截规则仍单独生效，也可指定出口。',
           },
           {
-            name: '仅直连',
+            name: '直连模式',
             field: 'direct',
             value: '无条件规则 → direct；final = direct',
             desc: '不走代理，只保留局域网直连与广告拦截开关。',
@@ -170,8 +165,8 @@ export const RULE_REFERENCE: RefSection[] = [
           {
             name: '2. 自定义规则',
             field: '按界面列表顺序',
-            value: 'conditions → proxy / direct / reject',
-            desc: '每条自定义规则生成一条独立 route 规则；动作映射为 outbound: proxy / direct，或 action: reject（block）。',
+            value: 'conditions → 任意节点 / 节点组 / DIRECT / REJECT',
+            desc: '每条自定义规则生成一条独立 route 规则；出口映射为 outbound: <节点或节点组 tag>、direct，或 action: reject（block）。',
           },
           {
             name: '3. 保留的已有规则',
@@ -188,8 +183,8 @@ export const RULE_REFERENCE: RefSection[] = [
           {
             name: '5. 兜底 final',
             field: 'route.final',
-            value: 'proxy / direct',
-            desc: '绕过大陆与全局代理为 proxy；GFW 列表与仅直连为 direct。',
+            value: '默认出站 / direct',
+            desc: '规则模式与全局代理为所选默认出站（默认 proxy 节点组）；直连模式为 direct。',
           },
         ],
       },

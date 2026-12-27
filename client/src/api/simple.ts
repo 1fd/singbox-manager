@@ -33,8 +33,22 @@ import type {
 } from './types'
 
 export const BUILTIN_NODE_TAGS = ['direct', 'block'] as const
-const PROXY_GROUP = 'proxy'
+/** Manual selector group ("全球加速"): offers the auto group + every node. */
+export const PROXY_GROUP = 'proxy'
+/** Latency-based `urltest` group ("自动选择最快节点"). */
+export const FALLBACK_GROUP = 'Fallback'
+export const FALLBACK_TEST_URL = 'http://cp.cloudflare.com/generate_204'
+export const FALLBACK_INTERVAL = '3m'
 const MAX_TAG_LEN = 63
+
+/** Human labels for the built-in node groups (tag → label/description). */
+export const GROUP_META: Record<string, { label: string; desc: string }> = {
+  [PROXY_GROUP]: { label: '全球加速', desc: '手动选择出口节点，也可以直接选「自动选择」组' },
+  [FALLBACK_GROUP]: {
+    label: '自动选择最快节点',
+    desc: `按 ${FALLBACK_TEST_URL} 的延迟自动选择最快的节点`,
+  },
+}
 
 /** DNS tags shared with the backend (`src/policy.rs`): `local` is the domestic
  *  upstream (direct), `remote` is the foreign upstream (detoured through the
@@ -46,7 +60,7 @@ export const DNS_REMOTE_TAG = 'remote'
 export const DNS_DEFAULT_SERVER = '223.5.5.5'
 export const DNS_FOREIGN_DEFAULT = 'https://1.1.1.1'
 
-export type RouteMode = 'bypass-cn' | 'gfw' | 'global' | 'direct'
+export type RouteMode = 'rule' | 'global' | 'direct'
 /** Route-rule condition fields the simple editor can create. Every kind maps
  *  to a real sing-box route rule field (1.10+ / 1.12 compatible); `rule_set`
  *  references a rule-set tag (built-in Geo list or a custom rule-set URL). */
@@ -64,7 +78,9 @@ export type CustomRuleKind =
   | 'protocol'
   | 'process_name'
   | 'rule_set'
-export type CustomRuleAction = 'proxy' | 'direct' | 'block'
+/** Target of a routing rule: `direct` (DIRECT), `block` (REJECT), a node group
+ *  tag (`proxy`, `Fallback`) or any node tag — Surge-style per-rule policy. */
+export type CustomRuleAction = string
 
 export const CUSTOM_RULE_KINDS: CustomRuleKind[] = [
   'domain_suffix',
@@ -92,7 +108,17 @@ export interface CustomRule {
 export interface RuleProfile {
   mode: RouteMode
   adsBlock: boolean
+  /** Outbound for the ads rule-set rule; `block` = REJECT. */
+  adsOutbound: string
   lanDirect: boolean
+  /** Outbound for the private/LAN rule; `direct` = DIRECT. */
+  lanOutbound: string
+  /** Rule mode: outbound for the mainland-domain rule-set (geosite-cn). */
+  cnDomainOutbound: string
+  /** Rule mode: outbound for the mainland-IP rule-set (geoip-cn). */
+  cnIpOutbound: string
+  /** Rule mode / global mode: fallback outbound for everything unmatched. */
+  finalOutbound: string
   /** DNS prefers IPv6 (`prefer_ipv6`) instead of the default `prefer_ipv4`. */
   ipv6: boolean
   custom: CustomRule[]
@@ -104,23 +130,18 @@ export const MODE_META: Record<
   RouteMode,
   { label: string; desc: string; ruleSummary: string }
 > = {
-  'bypass-cn': {
-    label: '绕过大陆',
-    desc: '国内域名与国内 IP 直连，其余流量走代理',
-    ruleSummary: '大陆域名/IP 直连 · 其余走代理',
-  },
-  gfw: {
-    label: 'GFW 列表',
-    desc: '非大陆域名走代理，其余流量直连',
-    ruleSummary: '非大陆域名走代理 · 其余直连',
+  rule: {
+    label: '规则模式',
+    desc: '按规则分流：大陆域名/IP 直连、广告拦截，其余走默认出站（每条规则都可指定节点或节点组）',
+    ruleSummary: '按规则分流',
   },
   global: {
     label: '全局代理',
-    desc: '所有流量都走当前节点（局域网直连与广告拦截仍可单独控制）',
+    desc: '除局域网直连与广告拦截外，所有流量走所选出口（默认「全球加速」节点组）',
     ruleSummary: '全部流量走代理',
   },
   direct: {
-    label: '仅直连',
+    label: '直连模式',
     desc: '不走代理，仅保留局域网直连与广告拦截开关',
     ruleSummary: '全部流量直连',
   },
@@ -142,10 +163,30 @@ export const RULE_KIND_LABEL: Record<CustomRuleKind, string> = {
   rule_set: '规则集标签',
 }
 
-export const RULE_ACTION_LABEL: Record<CustomRuleAction, string> = {
-  proxy: '走代理',
-  direct: '直连',
-  block: '拦截',
+export const RULE_ACTION_LABEL: Record<string, string> = {
+  proxy: '全球加速（proxy）',
+  Fallback: '自动选择（Fallback）',
+  direct: '直连（DIRECT）',
+  block: '拦截（REJECT）',
+}
+
+/** Display label for a rule's outbound target (Surge-style policy column). */
+export function ruleTargetLabel(tag: string): string {
+  if (RULE_ACTION_LABEL[tag]) return RULE_ACTION_LABEL[tag]
+  return tag
+}
+
+/** Display label for a node group tag. */
+export function groupLabel(tag: string): string {
+  return GROUP_META[tag]?.label ?? tag
+}
+
+/** Set of outbound tags a rule/group may reference in `policy`. */
+export function outboundTags(policy: PolicyConfig): Set<string> {
+  const set = new Set<string>(['direct', 'block'])
+  for (const n of policy.nodes ?? []) set.add(n.tag)
+  for (const g of policy.groups ?? []) set.add(g.tag)
+  return set
 }
 
 /* ------------------------------ small helpers ----------------------------- */
@@ -247,22 +288,89 @@ export function normalizePolicy(input: PolicyConfig): PolicyConfig {
   const block = policy.nodes.find((n) => n.tag === 'block')
   if (block) block.enabled = true
 
-  // Single selector group: proxy nodes + direct fallback.
-  const existing = (policy.groups ?? []).find((g) => g.tag === PROXY_GROUP)
-  const members = [...proxyNodes(policy).map((n) => n.tag), 'direct']
-  let def = existing?.default ?? ''
-  if (!members.includes(def)) def = members[0]
-  const group: GroupItem = {
-    id: existing?.id ?? rid('gr'),
+  // Two built-in node groups:
+  //  * `proxy`    — selector ("全球加速"): manual choice among `Fallback`, the
+  //                 individual nodes and `direct`; its `default` is the active
+  //                 outbound used by the global/rule fallback and DNS detour.
+  //  * `Fallback` — urltest ("自动选择最快节点"): picks the lowest-latency
+  //                 member using the Cloudflare 204 test URL.
+  // Membership is preserved across saves so dragging nodes into/out of a group
+  // sticks; stale members are dropped, and existing policies are migrated by
+  // seeding `Fallback` with every proxy node.
+  const groupsIn = policy.groups ?? []
+  const proxyNodesList = proxyNodes(policy)
+  const proxyNodeTags = new Set(proxyNodesList.map((n) => n.tag))
+  const existingProxy = groupsIn.find((g) => g.tag === PROXY_GROUP)
+  const existingFallback = groupsIn.find((g) => g.tag === FALLBACK_GROUP)
+  const otherGroups = groupsIn
+    .filter((g) => g.tag !== PROXY_GROUP && g.tag !== FALLBACK_GROUP)
+    .map((g) => ({ ...g }))
+
+  const fallbackMembers: string[] = []
+  // Only real proxy nodes belong in the auto-fastest group; `direct` is a
+  // placeholder used only while the policy has no proxy node at all.
+  const seedFallback = existingFallback
+    ? (existingFallback.members ?? []).filter((m) => proxyNodeTags.has(m))
+    : [...proxyNodesList.map((n) => n.tag)]
+  for (const m of seedFallback) if (!fallbackMembers.includes(m)) fallbackMembers.push(m)
+  if (!fallbackMembers.length) {
+    fallbackMembers.push(proxyNodesList.length ? proxyNodesList[0].tag : 'direct')
+  }
+  const fallback: GroupItem = {
+    id: existingFallback?.id ?? rid('gr'),
+    tag: FALLBACK_GROUP,
+    strategy: 'urltest',
+    members: fallbackMembers,
+    default: '',
+    url: (existingFallback?.url ?? '').trim() || FALLBACK_TEST_URL,
+    interval: (existingFallback?.interval ?? '').trim() || FALLBACK_INTERVAL,
+    enabled: true,
+  }
+
+  const proxyAllowed = new Set<string>([
+    FALLBACK_GROUP,
+    'direct',
+    ...proxyNodesList.map((n) => n.tag),
+    ...otherGroups.map((g) => g.tag),
+  ])
+  const proxyMembers: string[] = []
+  const seedProxy = existingProxy
+    ? (existingProxy.members ?? []).filter((m) => proxyAllowed.has(m))
+    : [FALLBACK_GROUP, ...proxyNodesList.map((n) => n.tag), 'direct']
+  for (const m of seedProxy) if (!proxyMembers.includes(m)) proxyMembers.push(m)
+  // The auto group and direct stay available as safe fallbacks.
+  if (!proxyMembers.includes(FALLBACK_GROUP)) proxyMembers.unshift(FALLBACK_GROUP)
+  if (!proxyMembers.includes('direct')) proxyMembers.push('direct')
+  let proxyDefault = existingProxy?.default ?? ''
+  if (!proxyMembers.includes(proxyDefault)) {
+    proxyDefault = proxyMembers.includes(FALLBACK_GROUP) ? FALLBACK_GROUP : proxyMembers[0]
+  }
+  const proxyGroup: GroupItem = {
+    id: existingProxy?.id ?? rid('gr'),
     tag: PROXY_GROUP,
     strategy: 'selector',
-    members,
-    default: def,
+    members: proxyMembers,
+    default: proxyDefault,
     url: '',
     interval: '',
     enabled: true,
   }
-  policy.groups = [group]
+  policy.groups = [proxyGroup, fallback, ...otherGroups]
+  // Prune other (non built-in) groups too, keeping their references valid.
+  const groupTags = new Set(policy.groups.map((g) => g.tag))
+  const validTargets = new Set<string>([...policy.nodes.map((n) => n.tag), ...groupTags, 'direct', 'block'])
+  for (const g of policy.groups) {
+    g.members = (g.members ?? []).filter((m) => m !== g.tag && validTargets.has(m))
+    if (!g.members.length) g.members = ['direct']
+    if (g.tag !== FALLBACK_GROUP && !g.members.includes(g.default)) g.default = g.members[0]
+    if (g.tag === FALLBACK_GROUP) g.default = ''
+  }
+  // Rules may target any node or group; rewrite dangling targets to `proxy` so
+  // a deleted node can never block saving the policy.
+  for (const r of policy.rules) {
+    if (r.outbound === 'reject') r.outbound = 'block'
+    if (!validTargets.has(r.outbound)) r.outbound = PROXY_GROUP
+  }
 
   // At least one inbound the user can point clients at.
   if (!policy.inbounds.some((i) => ['mixed', 'socks', 'http'].includes(i.type))) {
@@ -674,12 +782,7 @@ function isCustomNamed(r: RuleItem): boolean {
 
 function isLanRule(r: RuleItem): boolean {
   const c = r.conditions ?? {}
-  return (
-    c.ip_is_private === true &&
-    Object.keys(c).length === 1 &&
-    r.outbound === 'direct' &&
-    !isCustomNamed(r)
-  )
+  return c.ip_is_private === true && Object.keys(c).length === 1 && !r.invert && !isCustomNamed(r)
 }
 
 function ruleSetsOf(r: RuleItem): string[] {
@@ -700,26 +803,20 @@ function isRuleSetOnly(r: RuleItem, tag: string): boolean {
 }
 
 function isAdsRule(r: RuleItem): boolean {
-  return (
-    isRuleSetOnly(r, 'geosite-category-ads-all') &&
-    (r.outbound === 'block' || r.outbound === 'reject') &&
-    !r.invert
-  )
+  return isRuleSetOnly(r, 'geosite-category-ads-all') && !r.invert
 }
 
-function isCnDirectRule(r: RuleItem): boolean {
-  if (r.invert || r.outbound !== 'direct' || isCustomNamed(r)) return false
-  const c = r.conditions ?? {}
-  const sets = ruleSetsOf(r)
-  return (
-    Object.keys(c).length === 1 &&
-    sets.length >= 1 &&
-    sets.every((t) => t === 'geosite-cn' || t === 'geoip-cn')
-  )
+function isCnDomainRule(r: RuleItem): boolean {
+  return isRuleSetOnly(r, 'geosite-cn') && !r.invert
 }
 
+function isCnIpRule(r: RuleItem): boolean {
+  return isRuleSetOnly(r, 'geoip-cn') && !r.invert
+}
+
+/** Legacy "GFW 列表" rule: inverted geosite-cn → proxy. Migrated into rule mode. */
 function isGfwRule(r: RuleItem): boolean {
-  return r.invert && r.outbound === PROXY_GROUP && isRuleSetOnly(r, 'geosite-cn')
+  return r.invert && isRuleSetOnly(r, 'geosite-cn')
 }
 
 function isEmptyConditions(r: RuleItem): boolean {
@@ -731,25 +828,48 @@ function isBuiltinRule(r: RuleItem): boolean {
   return (
     isLanRule(r) ||
     isAdsRule(r) ||
-    isCnDirectRule(r) ||
+    isCnDomainRule(r) ||
+    isCnIpRule(r) ||
     isGfwRule(r) ||
-    (isEmptyConditions(r) && (r.outbound === PROXY_GROUP || r.outbound === 'direct'))
+    (isEmptyConditions(r) && !isCustomNamed(r))
   )
 }
 
 /** Read the simple profile out of a stored policy. */
 export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
   const rules = policy.rules ?? []
+  const valid = outboundTags(policy)
+  const pick = (tag: string | undefined, fallback: string): string =>
+    tag && valid.has(tag) ? tag : fallback
+
   const lanRule = rules.find(isLanRule)
   const adsRule = rules.find(isAdsRule)
+  const cnDomainRule = rules.find(isCnDomainRule)
+  const cnIpRule = rules.find(isCnIpRule)
+  const gfwRule = rules.find(isGfwRule)
+  const catchAll = rules.find(
+    (r) =>
+      isEmptyConditions(r) &&
+      !isCustomNamed(r) &&
+      r.enabled !== false &&
+      (valid.has(r.outbound) || r.outbound === 'reject'),
+  )
+  const catchAllTarget = catchAll ? (catchAll.outbound === 'reject' ? 'block' : catchAll.outbound) : ''
+  const proxyish = !!catchAllTarget && catchAllTarget !== 'direct' && catchAllTarget !== 'block'
 
   let mode: RouteMode
-  if (rules.some(isCnDirectRule)) mode = 'bypass-cn'
-  else if (rules.some(isGfwRule)) mode = 'gfw'
-  else if (rules.some((r) => isEmptyConditions(r) && r.outbound === PROXY_GROUP && r.enabled !== false)) mode = 'global'
-  else if (rules.some((r) => isEmptyConditions(r) && r.outbound === 'direct' && r.enabled !== false)) mode = 'direct'
-  else if (policy.settings?.default_outbound === PROXY_GROUP) mode = 'global'
+  if (cnDomainRule || cnIpRule || gfwRule) mode = 'rule'
+  else if (proxyish) mode = 'global'
+  else if (catchAllTarget === 'direct') mode = 'direct'
+  else if (policy.settings?.default_outbound && policy.settings.default_outbound !== 'direct') mode = 'global'
   else mode = 'direct'
+
+  let finalOutbound = 'direct'
+  if (mode === 'global') {
+    finalOutbound = pick(proxyish ? catchAllTarget : policy.settings?.default_outbound, PROXY_GROUP)
+  } else if (mode === 'rule') {
+    finalOutbound = pick(policy.settings?.default_outbound, PROXY_GROUP)
+  }
 
   const custom: CustomRule[] = []
   const others: RuleItem[] = []
@@ -759,17 +879,17 @@ export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
     const keys = Object.keys(c)
     const kind = keys[0] as CustomRuleKind
     const list = keys.length === 1 ? c[kind] : undefined
-    const okAction = ['proxy', 'direct', 'block'].includes(r.outbound)
+    const okTarget = valid.has(r.outbound)
     const simple =
-      keys.length === 1 && okAction && !r.invert && r.enabled !== false
+      keys.length === 1 && okTarget && !r.invert && r.enabled !== false
         ? kind === 'ip_is_private' && c.ip_is_private === true
-          ? { id: r.id, kind, value: 'true', action: r.outbound as CustomRuleAction }
+          ? { id: r.id, kind, value: 'true', action: r.outbound }
           : CUSTOM_RULE_KINDS.includes(kind) &&
               kind !== 'ip_is_private' &&
               Array.isArray(list) &&
               list.length === 1 &&
               typeof list[0] === 'string'
-            ? { id: r.id, kind, value: list[0] as string, action: r.outbound as CustomRuleAction }
+            ? { id: r.id, kind, value: list[0] as string, action: r.outbound }
             : null
         : null
     if (simple) custom.push(simple)
@@ -780,7 +900,12 @@ export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
   return {
     mode,
     adsBlock: adsRule ? adsRule.enabled !== false : false,
+    adsOutbound: pick(adsRule?.outbound === 'reject' ? 'block' : adsRule?.outbound, 'block'),
     lanDirect: lanRule ? lanRule.enabled !== false : true,
+    lanOutbound: pick(lanRule?.outbound, 'direct'),
+    cnDomainOutbound: pick(cnDomainRule?.outbound, 'direct'),
+    cnIpOutbound: pick(cnIpRule?.outbound, 'direct'),
+    finalOutbound,
     ipv6: strategy === 'prefer_ipv6' || strategy === 'ipv6_only',
     custom,
     others,
@@ -799,8 +924,16 @@ function builtinRule(
   return { id: prev?.id ?? rid('rl'), name, outbound, conditions, invert, enabled }
 }
 
-/** Build the ordered rule list: custom rules first, then built-ins. */
-export function buildRules(profile: RuleProfile, existing: RuleItem[] = []): RuleItem[] {
+/** Build the ordered rule list: custom rules first, then built-ins.
+ *  `valid` (optional) is the set of outbound tags in the policy; targets that
+ *  no longer exist fall back to their default so the document stays valid. */
+export function buildRules(
+  profile: RuleProfile,
+  existing: RuleItem[] = [],
+  valid?: Set<string>,
+): RuleItem[] {
+  const target = (tag: string | undefined, fallback: string): string =>
+    tag && (!valid || valid.has(tag)) ? tag : fallback
   const rules: RuleItem[] = []
 
   for (const c of profile.custom) {
@@ -810,7 +943,7 @@ export function buildRules(profile: RuleProfile, existing: RuleItem[] = []): Rul
     rules.push({
       id: c.id || rid('rl'),
       name: `自定义·${isPrivate ? '私有地址' : value}`,
-      outbound: c.action,
+      outbound: target(c.action, PROXY_GROUP),
       conditions: isPrivate ? { ip_is_private: true } : { [c.kind]: [value] },
       invert: false,
       enabled: true,
@@ -819,30 +952,41 @@ export function buildRules(profile: RuleProfile, existing: RuleItem[] = []): Rul
   for (const r of profile.others) rules.push(r)
 
   rules.push(
-    builtinRule(existing, '内置·局域网直连', 'direct', { ip_is_private: true }, profile.lanDirect),
+    builtinRule(
+      existing,
+      '内置·局域网直连',
+      target(profile.lanOutbound, 'direct'),
+      { ip_is_private: true },
+      profile.lanDirect,
+    ),
     builtinRule(
       existing,
       '内置·广告拦截',
-      'block',
+      target(profile.adsOutbound, 'block'),
       { rule_set: ['geosite-category-ads-all'] },
       profile.adsBlock,
     ),
   )
 
   switch (profile.mode) {
-    case 'bypass-cn':
+    case 'rule':
       rules.push(
-        builtinRule(existing, '内置·大陆域名直连', 'direct', { rule_set: ['geosite-cn'] }),
-        builtinRule(existing, '内置·大陆IP直连', 'direct', { rule_set: ['geoip-cn'] }),
-      )
-      break
-    case 'gfw':
-      rules.push(
-        builtinRule(existing, '内置·国外域名代理', PROXY_GROUP, { rule_set: ['geosite-cn'] }, true, true),
+        builtinRule(
+          existing,
+          '内置·大陆域名直连',
+          target(profile.cnDomainOutbound, 'direct'),
+          { rule_set: ['geosite-cn'] },
+        ),
+        builtinRule(
+          existing,
+          '内置·大陆IP直连',
+          target(profile.cnIpOutbound, 'direct'),
+          { rule_set: ['geoip-cn'] },
+        ),
       )
       break
     case 'global':
-      rules.push(builtinRule(existing, '内置·全局代理', PROXY_GROUP, {}))
+      rules.push(builtinRule(existing, '内置·全局代理', target(profile.finalOutbound, PROXY_GROUP), {}))
       break
     case 'direct':
       rules.push(builtinRule(existing, '内置·直连', 'direct', {}))
@@ -887,7 +1031,7 @@ export function requiredRuleSets(profile: Pick<RuleProfile, 'mode' | 'adsBlock'>
   // The split-DNS rules always reference `geosite-cn` (domestic vs. foreign
   // domains), so the list is needed regardless of the routing mode.
   add('geosite', 'cn')
-  if (profile.mode === 'bypass-cn') {
+  if (profile.mode === 'rule') {
     add('geoip', 'cn')
   }
   if (profile.adsBlock) add('geosite', 'category-ads-all')
@@ -897,9 +1041,15 @@ export function requiredRuleSets(profile: Pick<RuleProfile, 'mode' | 'adsBlock'>
 /** Apply the profile onto a policy: rules, default outbound, normalisation. */
 export function buildPolicyForProfile(policy: PolicyConfig, profile: RuleProfile): PolicyConfig {
   const next = normalizePolicy(policy)
-  next.rules = buildRules(profile, policy.rules ?? [])
-  next.settings.default_outbound =
-    profile.mode === 'bypass-cn' || profile.mode === 'global' ? PROXY_GROUP : 'direct'
+  const valid = outboundTags(next)
+  const finalOut =
+    profile.mode === 'direct'
+      ? 'direct'
+      : valid.has(profile.finalOutbound)
+        ? profile.finalOutbound
+        : PROXY_GROUP
+  next.rules = buildRules({ ...profile, finalOutbound: finalOut }, policy.rules ?? [], valid)
+  next.settings.default_outbound = finalOut
   next.dns.strategy = profile.ipv6 ? 'prefer_ipv6' : 'prefer_ipv4'
   return next
 }
@@ -1032,12 +1182,45 @@ export function addNodeToPolicy(policy: PolicyConfig, input: ManualNodeInput): P
     enabled: true,
     extra: input.extra,
   })
+  // New nodes join both built-in groups so they are selectable and eligible
+  // for the auto-fastest group right away (matching the backend import path).
+  for (const g of next.groups) {
+    if ((g.tag === PROXY_GROUP || g.tag === FALLBACK_GROUP) && !g.members.includes(tag)) {
+      g.members.push(tag)
+    }
+  }
   return normalizePolicy(next)
 }
 
 export function deleteNodeFromPolicy(policy: PolicyConfig, id: string): PolicyConfig {
   const next = normalizePolicy(policy)
+  const removed = next.nodes.find((n) => n.id === id)?.tag ?? ''
   next.nodes = next.nodes.filter((n) => n.id !== id)
+  if (removed) {
+    for (const g of next.groups) g.members = g.members.filter((m) => m !== removed)
+    // Rules that pointed at the deleted node fall back to the proxy group.
+    for (const r of next.rules) if (r.outbound === removed) r.outbound = PROXY_GROUP
+  }
+  return normalizePolicy(next)
+}
+
+/** Add a node to a node group (drag & drop on the nodes page). */
+export function addNodeToGroupInPolicy(policy: PolicyConfig, groupTag: string, nodeTag: string): PolicyConfig {
+  const next = normalizePolicy(policy)
+  const g = next.groups.find((x) => x.tag === groupTag)
+  if (g && !g.members.includes(nodeTag)) g.members.push(nodeTag)
+  return normalizePolicy(next)
+}
+
+/** Remove a node from a node group; the proxy selector's current choice falls
+ *  back to the auto group when it pointed at the removed node. */
+export function removeNodeFromGroupInPolicy(policy: PolicyConfig, groupTag: string, nodeTag: string): PolicyConfig {
+  const next = normalizePolicy(policy)
+  const g = next.groups.find((x) => x.tag === groupTag)
+  if (!g) return next
+  if (g.tag === PROXY_GROUP && (nodeTag === FALLBACK_GROUP || nodeTag === 'direct')) return next
+  g.members = g.members.filter((m) => m !== nodeTag)
+  if (g.default === nodeTag) g.default = ''
   return normalizePolicy(next)
 }
 
@@ -1075,7 +1258,10 @@ export function updateNodeInPolicy(policy: PolicyConfig, id: string, input: Manu
 export function setCurrentNodeInPolicy(policy: PolicyConfig, tag: string): PolicyConfig {
   const next = normalizePolicy(policy)
   const group = next.groups.find((g) => g.tag === PROXY_GROUP)
-  if (group && group.members.includes(tag)) group.default = tag
+  if (group) {
+    if (!group.members.includes(tag)) group.members.push(tag)
+    group.default = tag
+  }
   return next
 }
 

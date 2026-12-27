@@ -184,7 +184,9 @@ pub async fn create_node(
         if cfg.nodes.iter().any(|n| n.tag == input.tag) {
             return Err(duplicate("节点", &input.tag));
         }
+        let tag = input.tag.clone();
         cfg.nodes.push(Node::from_input(input));
+        policy::sync_groups_with_nodes(cfg, &[tag]);
         Ok(())
     }))
 }
@@ -252,6 +254,7 @@ pub async fn delete_node(
             )));
         }
         cfg.nodes.retain(|n| n.id != id);
+        policy::sync_groups_with_nodes(cfg, &[]);
         Ok(())
     }))
 }
@@ -439,6 +442,8 @@ pub async fn import_nodes(
     let mut rejected: Vec<String> = Vec::new();
     let result = state.policy.mutate(|cfg| {
         // Validate first: a single malformed node must not abort the import.
+        let before: std::collections::HashSet<String> =
+            cfg.nodes.iter().map(|n| n.tag.clone()).collect();
         let valid: Vec<_> = parsed
             .into_iter()
             .filter(|p| {
@@ -454,6 +459,13 @@ pub async fn import_nodes(
             })
             .collect();
         stats = crate::subscription::merge_nodes(&mut cfg.nodes, "", valid, false);
+        let added: Vec<String> = cfg
+            .nodes
+            .iter()
+            .filter(|n| !before.contains(&n.tag))
+            .map(|n| n.tag.clone())
+            .collect();
+        policy::sync_groups_with_nodes(cfg, &added);
         Ok(())
     });
     match result {

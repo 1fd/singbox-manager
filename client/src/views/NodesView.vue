@@ -13,16 +13,23 @@ import { getErrorMessage } from '@/api/errors'
 import { runtimeApi } from '@/api/runtime'
 import { useToast } from '@/composables/useToast'
 import {
+  FALLBACK_GROUP,
+  FALLBACK_TEST_URL,
+  GROUP_META,
+  PROXY_GROUP,
+  addNodeToGroupInPolicy,
   addNodeToPolicy,
   addSubscription,
   applyAndWait,
   buildManualExtra,
   deleteNodeFromPolicy,
   fetchPolicy,
+  groupLabel,
   importContent,
   listSubscriptions,
   nodeToManualForm,
   refreshSubscription,
+  removeNodeFromGroupInPolicy,
   removeSubscription,
   saveAndApply,
   setCurrentNodeInPolicy,
@@ -31,7 +38,7 @@ import {
   type ManualForm,
   type SubscriptionRow,
 } from '@/api/simple'
-import type { NodeItem, PolicyConfig } from '@/api/types'
+import type { GroupItem, NodeItem, PolicyConfig } from '@/api/types'
 
 const toast = useToast()
 
@@ -58,8 +65,115 @@ async function load(): Promise<void> {
 
 onMounted(() => void load())
 
-const proxyGroup = computed(() => policy.value?.groups.find((g) => g.tag === 'proxy') ?? null)
+const proxyGroup = computed(() => policy.value?.groups.find((g) => g.tag === PROXY_GROUP) ?? null)
 const currentTag = computed(() => proxyGroup.value?.default || 'direct')
+const currentLabel = computed(() => {
+  const tag = currentTag.value
+  if (tag === 'direct') return '直连'
+  if (GROUP_META[tag]) return `${GROUP_META[tag].label}（${tag}）`
+  return tag
+})
+
+/** The two built-in node groups shown on the page, in display order. */
+const nodeGroups = computed<GroupItem[]>(() => {
+  const list = policy.value?.groups ?? []
+  return [PROXY_GROUP, FALLBACK_GROUP]
+    .map((tag) => list.find((g) => g.tag === tag))
+    .filter((g): g is GroupItem => !!g)
+})
+
+function memberLabel(tag: string): string {
+  if (tag === 'direct') return '直连（DIRECT）'
+  if (GROUP_META[tag]) return `${GROUP_META[tag].label}（${tag}）`
+  return tag
+}
+
+function groupDesc(g: GroupItem): string {
+  if (g.tag === FALLBACK_GROUP) {
+    return `自动选择延迟最低的节点 · 测试地址 ${g.url || FALLBACK_TEST_URL}`
+  }
+  return `${GROUP_META[g.tag]?.desc ?? ''} · 当前出口：${memberLabel(g.default || 'direct')}`
+}
+
+function canRemoveMember(g: GroupItem, member: string): boolean {
+  if (g.tag === PROXY_GROUP && (member === FALLBACK_GROUP || member === 'direct')) return false
+  return true
+}
+
+/* ------------------------- node group drag & drop ------------------------ */
+const dragTag = ref('')
+const dragOver = ref('')
+
+function onDragStart(n: NodeItem, ev: DragEvent): void {
+  dragTag.value = n.tag
+  if (ev.dataTransfer) {
+    ev.dataTransfer.effectAllowed = 'copy'
+    ev.dataTransfer.setData('text/plain', n.tag)
+  }
+}
+
+function onDragEnd(): void {
+  dragTag.value = ''
+  dragOver.value = ''
+}
+
+function onDragOver(g: GroupItem, ev: DragEvent): void {
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  dragOver.value = g.tag
+}
+
+function onDragLeave(g: GroupItem): void {
+  if (dragOver.value === g.tag) dragOver.value = ''
+}
+
+async function addToGroup(groupTag: string, nodeTag: string): Promise<void> {
+  dragOver.value = ''
+  dragTag.value = ''
+  if (!policy.value || !nodeTag || acting.value) return
+  const group = policy.value.groups.find((g) => g.tag === groupTag)
+  if (!group) return
+  if (group.members.includes(nodeTag)) {
+    toast.info(`${nodeTag} 已在节点组 ${groupTag} 中`)
+    return
+  }
+  acting.value = `group-add:${groupTag}:${nodeTag}`
+  try {
+    const next = addNodeToGroupInPolicy(policy.value, groupTag, nodeTag)
+    const { policy: saved, outcome } = await saveAndApply(next, `加入节点组 ${groupTag}`)
+    policy.value = saved
+    if (outcome.ok) toast.success(`${nodeTag} 已加入节点组 ${groupTag}`)
+    else toast.error(`已保存，但应用失败：${outcome.message}`)
+    await load()
+  } catch (e) {
+    toast.error(`加入节点组失败：${getErrorMessage(e)}`)
+  } finally {
+    acting.value = ''
+  }
+}
+
+async function onDrop(g: GroupItem, ev: DragEvent): Promise<void> {
+  ev.preventDefault()
+  const tag = ev.dataTransfer?.getData('text/plain') || dragTag.value
+  await addToGroup(g.tag, tag.trim())
+}
+
+async function removeFromGroup(groupTag: string, member: string): Promise<void> {
+  if (!policy.value || acting.value) return
+  acting.value = `group-del:${groupTag}:${member}`
+  try {
+    const next = removeNodeFromGroupInPolicy(policy.value, groupTag, member)
+    const { policy: saved, outcome } = await saveAndApply(next, `移出节点组 ${groupTag}`)
+    policy.value = saved
+    if (outcome.ok) toast.success(`${member} 已移出节点组 ${groupTag}`)
+    else toast.error(`已保存，但应用失败：${outcome.message}`)
+    await load()
+  } catch (e) {
+    toast.error(`移出节点组失败：${getErrorMessage(e)}`)
+  } finally {
+    acting.value = ''
+  }
+}
 
 const nodes = computed<NodeItem[]>(() =>
   (policy.value?.nodes ?? []).filter(
@@ -383,11 +497,11 @@ async function applyAfterChange(reason: string): Promise<void> {
     <div class="page-head">
       <div>
         <h1>节点</h1>
-        <div class="sub">在列表里点「使用」切换当前节点；需要新节点时在下方添加</div>
+        <div class="sub">在列表里点「使用」切换当前节点，或把节点拖进上方节点组；需要新节点时在下方添加</div>
       </div>
       <span class="spacer"></span>
       <div class="page-meta">
-        <span class="page-chip"><span class="page-chip-k">当前节点</span><strong>{{ currentTag === 'direct' ? '直连' : currentTag }}</strong></span>
+        <span class="page-chip"><span class="page-chip-k">当前出口</span><strong>{{ currentLabel }}</strong></span>
       </div>
       <Button class="btn btn-sm page-refresh" :loading="loading" :disabled="loading" @click="load">
         <Icon v-if="!loading" name="refresh" :size="14" />
@@ -397,11 +511,73 @@ async function applyAfterChange(reason: string): Promise<void> {
 
     <div v-if="error" class="alert error" role="alert" style="margin-bottom: 16px">{{ error }}</div>
 
+    <!-- 节点组：全球加速（selector）+ 自动选择最快节点（urltest），支持把节点拖进来 -->
+    <section class="panel node-groups-panel" style="margin-bottom: 16px" :aria-busy="loading && !loaded">
+      <div class="panel-head">
+        <span class="panel-title">节点组</span>
+        <span class="panel-sub">拖动下方节点到节点组即可加入；规则里可直接把某个节点组作为出口</span>
+      </div>
+      <div v-if="loading && !loaded" class="node-group-grid" aria-hidden="true">
+        <div v-for="i in 2" :key="i" class="node-group-card skeleton-card">
+          <span class="skeleton skeleton-line" style="width: 46%"></span>
+          <span class="skeleton skeleton-line" style="width: 72%; height: 10px"></span>
+          <span class="skeleton skeleton-line" style="width: 100%; height: 28px; border-radius: 8px"></span>
+        </div>
+      </div>
+      <div v-else class="node-group-grid">
+        <div
+          v-for="g in nodeGroups"
+          :key="g.tag"
+          class="node-group-card"
+          :class="{ 'is-over': dragOver === g.tag }"
+          :data-group="g.tag"
+          @dragover="onDragOver(g, $event)"
+          @dragleave="onDragLeave(g)"
+          @drop="onDrop(g, $event)"
+        >
+          <div class="node-group-head">
+            <span class="badge" :class="g.tag === PROXY_GROUP ? 'ok' : 'info'">{{ g.strategy }}</span>
+            <span class="node-group-name">{{ groupLabel(g.tag) }}</span>
+            <span class="node-group-tag mono">{{ g.tag }}</span>
+            <span class="spacer"></span>
+            <span class="node-group-count">{{ g.members.length }} 个成员</span>
+          </div>
+          <div class="node-group-desc">{{ groupDesc(g) }}</div>
+          <div class="node-group-members">
+            <span
+              v-for="m in g.members"
+              :key="m"
+              class="group-chip"
+              :class="{ 'is-current': g.tag === PROXY_GROUP && m === g.default, 'is-group': !!GROUP_META[m] }"
+            >
+              {{ memberLabel(m) }}
+              <span v-if="g.tag === PROXY_GROUP && m === g.default" class="group-chip-cur">当前</span>
+              <button
+                v-if="canRemoveMember(g, m)"
+                type="button"
+                class="group-chip-x"
+                :aria-label="`从节点组 ${g.tag} 移除 ${m}`"
+                :disabled="!!acting"
+                @click="removeFromGroup(g.tag, m)"
+              >
+                ×
+              </button>
+            </span>
+            <span v-if="!g.members.length" class="group-empty-hint">暂无成员，把节点拖到这里</span>
+          </div>
+          <div class="group-drop-zone" :class="{ 'is-over': dragOver === g.tag }">
+            <Icon name="plus" :size="13" />
+            {{ dragOver === g.tag ? `松开即可加入 ${g.tag}` : `拖动节点到此处加入 ${g.tag}` }}
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- 节点列表：页面主体，当前节点在最前（保持后端顺序），高亮显示 -->
     <section class="panel" style="margin-bottom: 16px" :aria-busy="loading && !loaded">
       <div class="panel-head">
         <span class="panel-title">节点列表</span>
-        <span class="panel-sub">{{ nodes.length }} 个节点<span v-if="nodeSourceCounts.manual"> · 手动 {{ nodeSourceCounts.manual }}</span><span v-if="nodeSourceCounts.sub"> · 订阅 {{ nodeSourceCounts.sub }}</span></span>
+        <span class="panel-sub">{{ nodes.length }} 个节点<span v-if="nodeSourceCounts.manual"> · 手动 {{ nodeSourceCounts.manual }}</span><span v-if="nodeSourceCounts.sub"> · 订阅 {{ nodeSourceCounts.sub }}</span> · 可拖动到节点组</span>
       </div>
       <div v-if="loading && !loaded" class="node-list" aria-hidden="true">
         <div v-for="i in 3" :key="i" class="node-row skeleton-row">
@@ -421,7 +597,16 @@ async function applyAfterChange(reason: string): Promise<void> {
         还没有节点，请在下方「添加节点」粘贴分享链接、填写订阅地址或手动添加一个
       </div>
       <div v-else class="node-list">
-        <div v-for="n in nodes" :key="n.id" class="node-row" :class="{ current: n.tag === currentTag }">
+        <div
+          v-for="n in nodes"
+          :key="n.id"
+          class="node-row"
+          :class="{ current: n.tag === currentTag, dragging: dragTag === n.tag }"
+          draggable="true"
+          :title="`拖动 ${n.tag} 到上方节点组`"
+          @dragstart="onDragStart(n, $event)"
+          @dragend="onDragEnd"
+        >
           <div class="node-main">
             <div class="node-text">
               <div class="node-title-row">

@@ -23,6 +23,14 @@ pub const LOCAL_DNS_TAG: &str = "local";
 pub const DEFAULT_DNS_TAG: &str = "default";
 pub const DEFAULT_DNS_SERVER: &str = "223.5.5.5";
 
+/// Built-in policy groups shared with the web UI: `proxy` is the manual
+/// selector ("全球加速") that also offers the auto group; `Fallback` is the
+/// latency-based `urltest` group ("自动选择最快节点").
+pub const PROXY_GROUP: &str = "proxy";
+pub const FALLBACK_GROUP: &str = "Fallback";
+pub const FALLBACK_TEST_URL: &str = "http://cp.cloudflare.com/generate_204";
+pub const FALLBACK_INTERVAL: &str = "3m";
+
 /// Bring a stored document up to the current schema. Returns whether anything
 /// changed, so `Store::open` only rewrites the file when it must.
 ///
@@ -480,35 +488,86 @@ impl Default for PolicyConfig {
     fn default() -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
-            nodes: vec![Node {
-                id: new_id("nd"),
-                tag: "direct".into(),
-                kind: "direct".into(),
-                server: String::new(),
-                server_port: 0,
-                enabled: true,
-                extra: Value::Null,
-                source: String::new(),
-                exit: None,
-            }],
-            groups: vec![Group {
-                id: new_id("gr"),
-                tag: "proxy".into(),
-                strategy: "selector".into(),
-                members: vec!["direct".into()],
-                default: "direct".into(),
-                url: String::new(),
-                interval: String::new(),
-                enabled: true,
-            }],
-            rules: vec![Rule {
-                id: new_id("rl"),
-                name: "私有网络直连".into(),
-                outbound: "direct".into(),
-                conditions: json!({ "ip_is_private": true }),
-                invert: false,
-                enabled: true,
-            }],
+            nodes: vec![
+                Node {
+                    id: new_id("nd"),
+                    tag: "direct".into(),
+                    kind: "direct".into(),
+                    server: String::new(),
+                    server_port: 0,
+                    enabled: true,
+                    extra: Value::Null,
+                    source: String::new(),
+                    exit: None,
+                },
+                Node {
+                    id: new_id("nd"),
+                    tag: "block".into(),
+                    kind: "block".into(),
+                    server: String::new(),
+                    server_port: 0,
+                    enabled: true,
+                    extra: Value::Null,
+                    source: String::new(),
+                    exit: None,
+                },
+            ],
+            groups: vec![
+                Group {
+                    id: new_id("gr"),
+                    tag: PROXY_GROUP.into(),
+                    strategy: "selector".into(),
+                    members: vec![FALLBACK_GROUP.into(), "direct".into()],
+                    default: FALLBACK_GROUP.into(),
+                    url: String::new(),
+                    interval: String::new(),
+                    enabled: true,
+                },
+                Group {
+                    id: new_id("gr"),
+                    tag: FALLBACK_GROUP.into(),
+                    strategy: "urltest".into(),
+                    members: vec!["direct".into()],
+                    default: String::new(),
+                    url: FALLBACK_TEST_URL.into(),
+                    interval: FALLBACK_INTERVAL.into(),
+                    enabled: true,
+                },
+            ],
+            rules: vec![
+                Rule {
+                    id: new_id("rl"),
+                    name: "私有网络直连".into(),
+                    outbound: "direct".into(),
+                    conditions: json!({ "ip_is_private": true }),
+                    invert: false,
+                    enabled: true,
+                },
+                Rule {
+                    id: new_id("rl"),
+                    name: "广告拦截".into(),
+                    outbound: "block".into(),
+                    conditions: json!({ "rule_set": ["geosite-category-ads-all"] }),
+                    invert: false,
+                    enabled: true,
+                },
+                Rule {
+                    id: new_id("rl"),
+                    name: "大陆域名直连".into(),
+                    outbound: "direct".into(),
+                    conditions: json!({ "rule_set": ["geosite-cn"] }),
+                    invert: false,
+                    enabled: true,
+                },
+                Rule {
+                    id: new_id("rl"),
+                    name: "大陆IP直连".into(),
+                    outbound: "direct".into(),
+                    conditions: json!({ "rule_set": ["geoip-cn"] }),
+                    invert: false,
+                    enabled: true,
+                },
+            ],
             inbounds: vec![Inbound {
                 id: new_id("in"),
                 tag: "mixed-in".into(),
@@ -775,6 +834,76 @@ pub fn rename_references(cfg: &mut PolicyConfig, old: &str, new: &str) {
     }
 }
 
+/// Keep group membership consistent with the node list after imports, edits
+/// or subscription refreshes:
+/// * drop members that no longer name an existing node/group (so pruning a
+///   subscription can never leave a dangling outbound reference);
+/// * fix `default` when the selected member disappeared;
+/// * append freshly added nodes to the built-in `proxy` (selector) and
+///   `Fallback` (urltest) groups.
+pub fn sync_groups_with_nodes(cfg: &mut PolicyConfig, added: &[String]) {
+    let node_tags: std::collections::HashSet<String> =
+        cfg.nodes.iter().map(|n| n.tag.clone()).collect();
+    // Real proxy nodes: `direct` / `block` are built-in pseudo nodes and must
+    // never be picked by the auto-fastest group as a proxy exit.
+    let proxy_node_tags: std::collections::HashSet<String> = cfg
+        .nodes
+        .iter()
+        .filter(|n| n.tag != "direct" && n.tag != "block" && n.kind != "direct" && n.kind != "block")
+        .map(|n| n.tag.clone())
+        .collect();
+    let group_tags: std::collections::HashSet<String> =
+        cfg.groups.iter().map(|g| g.tag.clone()).collect();
+    let mut valid: std::collections::HashSet<String> = node_tags.clone();
+    valid.extend(group_tags.iter().cloned());
+    valid.insert("direct".into());
+    valid.insert("block".into());
+
+    for g in cfg.groups.iter_mut() {
+        let own = g.tag.clone();
+        g.members.retain(|m| m != &own && valid.contains(m));
+        if g.tag == FALLBACK_GROUP {
+            // The auto-fastest group holds proxy nodes only; `direct` is just a
+            // placeholder that keeps urltest non-empty while no node exists.
+            let nodes: Vec<String> = g
+                .members
+                .iter()
+                .filter(|m| proxy_node_tags.contains(*m))
+                .cloned()
+                .collect();
+            g.members = if nodes.is_empty() {
+                vec!["direct".into()]
+            } else {
+                nodes
+            };
+        }
+        if g.strategy == "selector" {
+            if !g.members.is_empty() && !g.members.contains(&g.default) {
+                g.default = g.members[0].clone();
+            }
+            if g.members.is_empty() {
+                g.default.clear();
+            }
+        } else {
+            g.default.clear();
+        }
+    }
+    for tag in added {
+        if !proxy_node_tags.contains(tag) {
+            continue;
+        }
+        for g in cfg.groups.iter_mut() {
+            if g.tag == FALLBACK_GROUP {
+                // Drop the empty-group placeholder once a real node arrives.
+                g.members.retain(|m| m != "direct");
+            }
+            if (g.tag == PROXY_GROUP || g.tag == FALLBACK_GROUP) && !g.members.contains(tag) {
+                g.members.push(tag.clone());
+            }
+        }
+    }
+}
+
 fn merge_extra(target: &mut Map<String, Value>, extra: &Value) {
     if let Value::Object(m) = extra {
         for (k, v) in m {
@@ -823,8 +952,12 @@ pub fn compile_with(cfg: &PolicyConfig, rule_sets: Vec<Value>) -> Value {
         o.insert("type".into(), Value::String(g.strategy.clone()));
         o.insert("tag".into(), Value::String(g.tag.clone()));
         o.insert("outbounds".into(), json!(g.members));
-        if let Some(d) = empty_to_none(&g.default) {
-            o.insert("default".into(), Value::String(d));
+        // `default` is a selector-only field; urltest/fallback pick their own
+        // outbound and reject unknown options.
+        if g.strategy == "selector" {
+            if let Some(d) = empty_to_none(&g.default) {
+                o.insert("default".into(), Value::String(d));
+            }
         }
         if g.strategy == "urltest" || g.strategy == "fallback" {
             if let Some(u) = empty_to_none(&g.url) {
@@ -2650,6 +2783,96 @@ mod tests {
         let matching: Vec<&Value> = sets.iter().filter(|s| s["tag"] == "geosite-cn").collect();
         assert_eq!(matching.len(), 1, "must not duplicate the tag");
         assert_eq!(matching[0]["type"], "local");
+    }
+
+    #[test]
+    fn sync_groups_attaches_new_nodes_and_prunes_removed() {
+        let mut cfg = PolicyConfig::default();
+        cfg.nodes.push(node("hk"));
+        sync_groups_with_nodes(&mut cfg, &["hk".to_string()]);
+        let proxy = cfg.groups.iter().find(|g| g.tag == PROXY_GROUP).unwrap();
+        let fallback = cfg.groups.iter().find(|g| g.tag == FALLBACK_GROUP).unwrap();
+        assert!(proxy.members.contains(&"hk".to_string()));
+        assert_eq!(proxy.default, FALLBACK_GROUP);
+        assert!(fallback.members.contains(&"hk".to_string()));
+        assert!(!fallback.members.contains(&"direct".to_string()), "auto group must hold proxy nodes only");
+        assert_eq!(fallback.url, FALLBACK_TEST_URL);
+        assert!(validate(&cfg).is_empty(), "{:?}", validate(&cfg));
+
+        // Pruning a subscription removes its nodes from every group and fixes
+        // the selector default when it pointed at the removed node.
+        let proxy = cfg.groups.iter_mut().find(|g| g.tag == PROXY_GROUP).unwrap();
+        proxy.default = "hk".into();
+        cfg.nodes.retain(|n| n.tag != "hk");
+        sync_groups_with_nodes(&mut cfg, &[]);
+        let proxy = cfg.groups.iter().find(|g| g.tag == PROXY_GROUP).unwrap();
+        let fallback = cfg.groups.iter().find(|g| g.tag == FALLBACK_GROUP).unwrap();
+        assert!(!proxy.members.contains(&"hk".to_string()));
+        assert!(!fallback.members.contains(&"hk".to_string()));
+        assert_eq!(fallback.members, vec!["direct".to_string()], "empty auto group falls back to direct placeholder");
+        assert_ne!(proxy.default, "hk");
+        assert!(validate(&cfg).is_empty(), "{:?}", validate(&cfg));
+    }
+
+    #[test]
+    fn compile_emits_urltest_group_with_test_url_and_selector_default() {
+        let mut cfg = PolicyConfig::default();
+        cfg.nodes.push(node("hk"));
+        sync_groups_with_nodes(&mut cfg, &["hk".to_string()]);
+        let out = compile_with(&cfg, vec![]);
+        let outbounds = out["outbounds"].as_array().unwrap();
+        let fallback = outbounds
+            .iter()
+            .find(|o| o["tag"] == FALLBACK_GROUP)
+            .expect("Fallback outbound");
+        assert_eq!(fallback["type"], "urltest");
+        assert_eq!(fallback["url"], FALLBACK_TEST_URL);
+        assert_eq!(fallback["interval"], FALLBACK_INTERVAL);
+        assert!(fallback.get("default").is_none(), "urltest must not carry default");
+        assert!(fallback["outbounds"].as_array().unwrap().iter().any(|m| m == "hk"));
+        assert!(!fallback["outbounds"].as_array().unwrap().iter().any(|m| m == "direct"));
+        let proxy = outbounds.iter().find(|o| o["tag"] == PROXY_GROUP).unwrap();
+        assert_eq!(proxy["type"], "selector");
+        assert_eq!(proxy["default"], FALLBACK_GROUP);
+    }
+
+    #[test]
+    fn rule_can_target_a_specific_node_or_group() {
+        let mut cfg = PolicyConfig::default();
+        cfg.nodes.push(node("hk"));
+        sync_groups_with_nodes(&mut cfg, &["hk".to_string()]);
+        cfg.rules.insert(
+            0,
+            Rule {
+                id: new_id("rl"),
+                name: "自定义·按节点分流".into(),
+                outbound: "hk".into(),
+                conditions: json!({ "domain_suffix": ["example.org"] }),
+                invert: false,
+                enabled: true,
+            },
+        );
+        cfg.rules.push(Rule {
+            id: new_id("rl"),
+            name: "自定义·自动组".into(),
+            outbound: FALLBACK_GROUP.into(),
+            conditions: json!({ "domain_suffix": ["example.net"] }),
+            invert: false,
+            enabled: true,
+        });
+        let out = compile_with(&cfg, vec![]);
+        let rules = out["route"]["rules"].as_array().unwrap();
+        let hk = rules
+            .iter()
+            .find(|r| r["domain_suffix"] == json!(["example.org"]))
+            .expect("rule targeting node");
+        assert_eq!(hk["action"], "route");
+        assert_eq!(hk["outbound"], "hk");
+        let fb = rules
+            .iter()
+            .find(|r| r["domain_suffix"] == json!(["example.net"]))
+            .expect("rule targeting group");
+        assert_eq!(fb["outbound"], FALLBACK_GROUP);
     }
 
     #[test]
