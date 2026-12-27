@@ -37,50 +37,12 @@ export const BUILTIN_NODE_TAGS = ['direct', 'block'] as const
 export const PROXY_GROUP = 'proxy'
 /** Latency-based `urltest` group ("自动选择最快节点"). */
 export const FALLBACK_GROUP = 'Fallback'
-export const FALLBACK_TEST_URL = 'http://cp.cloudflare.com/generate_204'
-export const FALLBACK_INTERVAL = '3m'
+export const FALLBACK_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=262144'
+export const FALLBACK_INTERVAL = '0'
 
-/** Built-in preset rule-sets (Loyalsoldier Surge rules). Seeded once on the
- *  backend (`DEFAULT_RULESET_PRESETS` in `src/rulesets.rs`) and offered here so
- *  a deleted preset can be added back with one click. */
-export interface RuleSetPreset {
-  tag: string
-  name: string
-  url: string
-  format: string
-  desc: string
-}
-
-export const DEFAULT_RULESET_PRESETS: RuleSetPreset[] = [
-  {
-    tag: 'loyalsoldier-proxy',
-    name: '代理域名列表（proxy）',
-    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/proxy.txt',
-    format: 'surge',
-    desc: '常用代理域名列表，可在自定义规则里引用后指定节点或节点组',
-  },
-  {
-    tag: 'loyalsoldier-icloud',
-    name: 'iCloud 域名列表（icloud）',
-    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/icloud.txt',
-    format: 'surge',
-    desc: 'iCloud 相关域名列表',
-  },
-  {
-    tag: 'loyalsoldier-gfw',
-    name: 'GFWList 域名列表（gfw）',
-    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/gfw.txt',
-    format: 'surge',
-    desc: 'GFWList 域名列表',
-  },
-  {
-    tag: 'loyalsoldier-telegram',
-    name: 'Telegram 列表（telegramcidr）',
-    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/telegramcidr.txt',
-    format: 'surge',
-    desc: 'Telegram IP 段列表（IP-CIDR）',
-  },
-]
+/** Built-in preset rule-sets (Loyalsoldier Surge rules) are seeded once on the
+ *  backend (`DEFAULT_RULESET_PRESETS` in `src/rulesets.rs`) into the custom
+ *  rule-set list, where they can be edited / removed / re-added like any other. */
 const MAX_TAG_LEN = 63
 
 /** Human labels for the built-in node groups (tag → label/description). */
@@ -88,7 +50,7 @@ export const GROUP_META: Record<string, { label: string; desc: string }> = {
   [PROXY_GROUP]: { label: '全球加速', desc: '手动选择出口节点，也可以直接选「自动选择」组' },
   [FALLBACK_GROUP]: {
     label: '自动选择最快节点',
-    desc: `按 ${FALLBACK_TEST_URL} 的延迟自动选择最快的节点`,
+    desc: '按设置的测速地址与间隔自动选择最快（延迟最低）的节点',
   },
 }
 

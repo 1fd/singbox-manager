@@ -492,9 +492,10 @@ try {
     JSON.stringify({ proxy: gr.proxy?.members, Fallback: gr.Fallback?.members }),
   )
   check(
-    'Fallback 为自动测速组并使用 Cloudflare 204 测试地址',
+    'Fallback 为自动测速组，默认关闭自动测速（间隔 0）并使用下载测速地址',
     gr.Fallback?.strategy === 'urltest' &&
-      gr.Fallback?.url === 'http://cp.cloudflare.com/generate_204' &&
+      gr.Fallback?.url === 'https://speed.cloudflare.com/__down?bytes=262144' &&
+      gr.Fallback?.interval === '0' &&
       gr.proxy?.strategy === 'selector' &&
       gr.proxy?.default === 'Fallback',
     JSON.stringify({ proxy: gr.proxy, fallback: gr.Fallback }),
@@ -516,10 +517,12 @@ try {
   check(
     '节点页展示节点组卡片（proxy / Fallback）且节点可拖动',
     gu.cards.join(',') === 'proxy,Fallback' &&
-      gu.proxyText.includes('全球加速') &&
+      gu.proxyText.includes('PROXY') &&
       gu.proxyText.includes('Manual-1') &&
-      gu.fallbackText.includes('自动选择最快节点') &&
-      gu.fallbackText.includes('cp.cloudflare.com/generate_204') &&
+      gu.fallbackText.includes('FALLBACK') &&
+      gu.fallbackText.includes('speed.cloudflare.com/__down?bytes=262144') &&
+      !gu.proxyText.includes('SELECTOR') &&
+      !gu.fallbackText.includes('URLTEST') &&
       gu.fallbackText.includes('Manual-1') &&
       gu.draggable,
     groupUi,
@@ -528,7 +531,7 @@ try {
     '节点组成员以小卡片显示（含协议/类型徽标与名称）',
     gu.proxyCards.some((t) => t.includes('Manual-1') && t.toUpperCase().includes('VLESS')) &&
       gu.fallbackCards.some((t) => t.includes('Manual-1')) &&
-      gu.proxyCards.some((t) => t.includes('自动选择最快节点')),
+      gu.proxyCards.some((t) => t.includes('FALLBACK')),
     JSON.stringify({ proxyCards: gu.proxyCards, fallbackCards: gu.fallbackCards }),
   )
 
@@ -582,8 +585,11 @@ try {
   pol = await waitApi('current node switched', (p) => p.groups[0].default === 'Manual-1')
   check('点「使用」切换当前节点', pol.groups[0].default === 'Manual-1', pol.groups[0].default)
 
-  // 4) delay test
-  await clickRowButton('Manual-1', '测速')
+  // 4) delay test — clicking the latency text itself refreshes that node
+  await evaluate(`(() => {
+    const row = [...document.querySelectorAll('.node-row')].find((r) => r.textContent.includes('Manual-1'));
+    row?.querySelector('.delay-btn')?.click();
+  })()`)
   await waitFor(
     `[...document.querySelectorAll('.node-row')].find((r) => r.textContent.includes('Manual-1'))?.querySelector('.delay-label')?.textContent.includes('ms')`,
     'delay result',
@@ -700,7 +706,7 @@ try {
     outbounds0.proxy?.type === 'selector' &&
       outbounds0.proxy?.default === 'Manual-1' &&
       outbounds0.Fallback?.type === 'urltest' &&
-      outbounds0.Fallback?.url === 'http://cp.cloudflare.com/generate_204' &&
+      outbounds0.Fallback?.url === 'https://speed.cloudflare.com/__down?bytes=262144' &&
       (outbounds0.Fallback?.outbounds ?? []).includes('Manual-1') &&
       !(outbounds0.Fallback?.outbounds ?? []).includes('direct'),
     JSON.stringify({ proxy: outbounds0.proxy, fallback: outbounds0.Fallback }),

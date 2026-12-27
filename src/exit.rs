@@ -88,8 +88,27 @@ pub async fn probe(cfg: &Config, node: &Node) -> Result<ExitInfo, String> {
     probe_via_temp_kernel(cfg, node).await
 }
 
-/// Start a one-node sing-box, ask it where it comes out, then tear it down.
-async fn probe_via_temp_kernel(cfg: &Config, node: &Node) -> Result<ExitInfo, String> {
+/// Start a one-node sing-box with a local SOCKS inbound. Used by both the
+/// exit-geolocation probe and the download-speed probe; callers must `stop()`
+/// it (which kills the child and removes the temp directory).
+pub(crate) struct TempKernel {
+    pub port: u16,
+    child: tokio::process::Child,
+    dir: PathBuf,
+}
+
+impl TempKernel {
+    pub async fn stop(mut self) {
+        let _ = self.child.kill().await;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+pub(crate) async fn start_temp_kernel(
+    cfg: &Config,
+    node: &Node,
+    label: &str,
+) -> Result<TempKernel, String> {
     if node.kind == "direct" || node.kind == "block" {
         return Err(format!("{} 节点没有出口可探测", node.kind));
     }
@@ -102,7 +121,7 @@ async fn probe_via_temp_kernel(cfg: &Config, node: &Node) -> Result<ExitInfo, St
     }
 
     let port = free_port().await?;
-    let dir = std::env::temp_dir().join(format!("sb-exit-{}", crate::ids::short(8)));
+    let dir = std::env::temp_dir().join(format!("sb-{label}-{}", crate::ids::short(8)));
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
     let path = dir.join("probe.json");
 
@@ -123,7 +142,7 @@ async fn probe_via_temp_kernel(cfg: &Config, node: &Node) -> Result<ExitInfo, St
     std::fs::write(&path, serde_json::to_vec_pretty(&config).unwrap_or_default())
         .map_err(|e| format!("写入临时配置失败: {e}"))?;
 
-    let mut child = tokio::process::Command::new(&bin)
+    let child = tokio::process::Command::new(&bin)
         .arg("run")
         .arg("-c")
         .arg(&path)
@@ -133,15 +152,19 @@ async fn probe_via_temp_kernel(cfg: &Config, node: &Node) -> Result<ExitInfo, St
         .spawn()
         .map_err(|e| format!("启动探测内核失败: {e}"))?;
 
-    let result = async {
-        wait_for_port(port, Duration::from_secs(5)).await?;
-        let info = fetch_through(port).await?;
-        Ok::<ExitInfo, String>(info)
+    let kernel = TempKernel { port, child, dir };
+    if let Err(e) = wait_for_port(port, Duration::from_secs(5)).await {
+        kernel.stop().await;
+        return Err(e);
     }
-    .await;
+    Ok(kernel)
+}
 
-    let _ = child.kill().await;
-    let _ = std::fs::remove_dir_all(&dir);
+/// Start a one-node sing-box, ask it where it comes out, then tear it down.
+async fn probe_via_temp_kernel(cfg: &Config, node: &Node) -> Result<ExitInfo, String> {
+    let kernel = start_temp_kernel(cfg, node, "exit").await?;
+    let result = fetch_through(kernel.port).await;
+    kernel.stop().await;
     result
 }
 

@@ -71,7 +71,7 @@ export const RULE_REFERENCE: RefSection[] = [
       { label: 'IPv6 解析', value: '关闭（IPv4 优先）', badge: '关闭', tone: 'off', hint: 'dns.strategy = prefer_ipv4，避免 IPv4-only 主机拨 AAAA 失败' },
       { label: '流量嗅探', value: '开启', badge: '开启', tone: 'on', hint: '自动插入 action: sniff 规则识别域名' },
       { label: '自定义规则', value: '无', badge: '默认', tone: 'default', hint: '自定义规则排在内置规则之前，命中即停' },
-      { label: '默认规则集', value: 'Loyalsoldier 4 个（proxy / icloud / gfw / telegramcidr）', badge: '默认', tone: 'default', hint: '默认添加到「规则集与在线更新」，删除后可一键补回；首次使用需在线下载并自动转换为 sing-box 规则集' },
+      { label: '默认规则集', value: 'Loyalsoldier 4 个（proxy / icloud / gfw / telegramcidr）', badge: '默认', tone: 'default', hint: '默认添加到「规则集与在线更新」的自定义规则集列表并启用；删除后可用表单重新添加，首次使用需在线下载并自动转换为 sing-box 规则集' },
       { label: '自定义规则集', value: '最多 24 个', badge: '默认', tone: 'default', hint: '下载到 Geo 目录后以 local 规则集注入' },
       { label: '在线更新', value: '仅手动', badge: '手动', tone: 'default', hint: '定时更新默认关闭，可设为每 6 / 12 / 24 / 72 / 168 小时' },
       { label: '代理入站', value: 'mixed 127.0.0.1:7890', badge: '默认', tone: 'default', hint: '可在「系统设置 → 基础设置」修改监听地址与端口' },
@@ -92,7 +92,7 @@ export const RULE_REFERENCE: RefSection[] = [
       },
       {
         title: '默认预设规则集（Loyalsoldier Surge 规则集，下载后自动转换）',
-        desc: '首次启动自动添加到自定义规则集列表并启用；在线更新时下载原始 .txt 并转换为 sing-box 源规则集（.json），删除后可在「默认规则集」里一键补回。',
+        desc: '首次启动自动添加到自定义规则集列表并启用；在线更新时下载原始 .txt 并转换为 sing-box 源规则集（.json），删除后可在「规则集与在线更新」里用表单重新添加（标签如 loyalsoldier-proxy，格式选 Surge 自动转换）。',
         rows: [
           { name: 'loyalsoldier-proxy', field: 'proxy.txt', value: '代理域名列表', desc: 'Loyalsoldier 代理域名列表（DOMAIN / DOMAIN-SUFFIX 等），可在自定义规则里按「规则集标签」引用并指定出口。' },
           { name: 'loyalsoldier-icloud', field: 'icloud.txt', value: 'iCloud 域名列表', desc: 'iCloud 相关域名列表。' },

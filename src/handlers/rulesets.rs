@@ -3,7 +3,7 @@
 //! recompiles the policy when something changed and restarts the kernel.
 use crate::error::ApiError;
 use crate::httputil::{ok, ValidJson};
-use crate::rulesets::RuleSetInput;
+use crate::rulesets::{CustomRuleSet, RuleSetInput};
 use crate::state::AppState;
 use axum::{
     extract::State,
@@ -26,8 +26,13 @@ pub async fn save(
     State(state): State<AppState>,
     ValidJson(body): ValidJson<SaveRequest>,
 ) -> Response {
+    let prev = state.rulesets.list();
     match state.rulesets.set(body.items) {
-        Ok(_) => {
+        Ok(next) => {
+            // A renamed tag (same id, new tag) or a removed rule-set must not
+            // leave custom rules pointing at the old tag, otherwise the rules
+            // list and the rule-set list show different names.
+            sync_policy_references(&state, &prev, &next);
             // Removing / disabling / re-tagging a custom rule-set deletes its
             // downloaded file right away. If the *applied* config still lists
             // that tag, the next kernel restart would fail on the missing file,
@@ -39,6 +44,34 @@ pub async fn save(
             ok(view)
         }
         Err(e) => ApiError::validation(e).into_response(),
+    }
+}
+
+/// Rewrite `rule_set` references in the policy when a custom rule-set is
+/// renamed (same id, different tag) or removed (`new` tag = ""), so custom
+/// rules follow the rule-set list instead of dangling on the old tag.
+fn sync_policy_references(state: &AppState, prev: &[CustomRuleSet], next: &[CustomRuleSet]) {
+    let mut changes: Vec<(String, String)> = Vec::new();
+    for old in prev {
+        match next.iter().find(|n| n.id == old.id) {
+            Some(n) if n.tag != old.tag => changes.push((old.tag.clone(), n.tag.clone())),
+            None => changes.push((old.tag.clone(), String::new())),
+            _ => {}
+        }
+    }
+    if changes.is_empty() {
+        return;
+    }
+    if let Err(e) = state.policy.mutate(|cfg| {
+        for (old, new) in &changes {
+            crate::policy::rename_rule_set_references(cfg, old, new);
+        }
+        Ok(())
+    }) {
+        crate::logging::warn(
+            "rule-set reference sync failed",
+            json!({ "error": e.message, "changes": changes }),
+        );
     }
 }
 

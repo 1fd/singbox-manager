@@ -85,6 +85,7 @@ pub fn build(state: AppState) -> Router {
         )
         .route("/api/v1/runtime/delay", post(handlers::runtime::delay))
         .route("/api/v1/runtime/exit/probe", post(handlers::runtime::probe_exit))
+        .route("/api/v1/runtime/speed", post(handlers::runtime::probe_speed))
         .route(
             "/api/v1/runtime/delay/history",
             get(handlers::runtime::delay_history),

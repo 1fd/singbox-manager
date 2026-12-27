@@ -297,6 +297,108 @@ pub async fn probe_exit(
     }))
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeedRequest {
+    /// Node tags to test. Empty = every enabled proxy node.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Download URL; empty uses the Fallback default test URL.
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub timeout_ms: u64,
+}
+
+/// Download-speed probe for one or more nodes (bytes/s + time to first byte).
+///
+/// Mock mode answers instantly from a deterministic per-tag profile; real mode
+/// starts a throwaway kernel per node and fetches `url` through it with curl,
+/// so the nodes are tested one at a time with a short pause between them.
+pub async fn probe_speed(
+    State(state): State<AppState>,
+    ValidJson(body): ValidJson<SpeedRequest>,
+) -> Response {
+    let policy = state.policy.get();
+    let wanted: Vec<String> = body
+        .tags
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let targets: Vec<crate::policy::Node> = if wanted.is_empty() {
+        policy
+            .nodes
+            .iter()
+            .filter(|n| n.enabled && !matches!(n.kind.as_str(), "direct" | "block"))
+            .cloned()
+            .collect()
+    } else {
+        let mut out = Vec::new();
+        for tag in &wanted {
+            match policy.nodes.iter().find(|n| &n.tag == tag) {
+                Some(n) if !matches!(n.kind.as_str(), "direct" | "block") => out.push(n.clone()),
+                Some(_) => {
+                    return ApiError::validation(format!("{tag} 是 direct/block，无法测速"))
+                        .into_response()
+                }
+                None => return ApiError::not_found(format!("节点 {tag}")).into_response(),
+            }
+        }
+        out
+    };
+
+    if targets.is_empty() {
+        return ApiError::validation("没有可测速的节点").into_response();
+    }
+
+    let url = if body.url.trim().is_empty() {
+        crate::policy::FALLBACK_TEST_URL
+    } else {
+        body.url.trim()
+    };
+    if !(url.starts_with("http://") || url.starts_with("https://"))
+        || url.chars().any(|c| c.is_whitespace())
+    {
+        return ApiError::validation("测速地址必须以 http:// 或 https:// 开头，且不能包含空格")
+            .into_response();
+    }
+    let timeout = if body.timeout_ms == 0 {
+        10_000
+    } else {
+        body.timeout_ms.clamp(2000, 15_000)
+    };
+
+    let real = state.cfg.is_real();
+    let mut results: Vec<Value> = Vec::new();
+    let mut errors: Vec<Value> = Vec::new();
+    for node in &targets {
+        match crate::speed::probe(&state.cfg, node, url, timeout).await {
+            Ok(info) => results.push(json!({
+                "tag": node.tag,
+                "speed": {
+                    "bytes_per_sec": info.bytes_per_sec,
+                    "bytes": info.bytes,
+                    "latency_ms": info.latency_ms,
+                    "total_ms": info.total_ms,
+                }
+            })),
+            Err(e) => errors.push(json!({ "tag": node.tag, "error": e })),
+        }
+        if real {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+    }
+
+    ok(json!({
+        "probed": results.len(),
+        "failed": errors.len(),
+        "results": results,
+        "errors": errors,
+    }))
+}
+
 pub async fn version(State(state): State<AppState>) -> Response {    if state.runtime.is_mock() {
         return ok(json!({ "version": "v1.12.4", "mock": true }));
     }

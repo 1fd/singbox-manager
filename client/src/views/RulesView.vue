@@ -27,7 +27,6 @@ import { RULE_REFERENCE, type RefSection } from '@/data/rulesReference'
 import {
   BUILTIN_RULESETS,
   CUSTOM_RULE_KINDS,
-  DEFAULT_RULESET_PRESETS,
   DNS_DEFAULT_SERVER,
   DNS_FOREIGN_DEFAULT,
   GROUP_META,
@@ -53,7 +52,6 @@ import {
   type CustomRuleKind,
   type RouteMode,
   type RuleProfile,
-  type RuleSetPreset,
 } from '@/api/simple'
 import type { PolicyConfig } from '@/api/types'
 
@@ -308,6 +306,21 @@ const ruleSetTagOptions = computed(() => {
   return [...tags].sort().map((t) => ({ label: t, value: t }))
 })
 
+/** Every tag a custom rule may legitimately reference (installed built-ins +
+ *  enabled custom rule-sets, downloaded or not). */
+const knownRuleSetTags = computed(() => {
+  const tags = new Set<string>()
+  for (const t of installed.value) tags.add(t)
+  for (const item of ruleSets.value?.items ?? []) {
+    if (item.enabled) tags.add(item.tag)
+  }
+  return tags
+})
+
+function ruleSetMissing(value: string): boolean {
+  return !knownRuleSetTags.value.has(value)
+}
+
 function toRuleSetInput(i: CustomRuleSet): RuleSetInput {
   return { id: i.id, tag: i.tag, name: i.name, url: i.url, format: i.format, enabled: i.enabled }
 }
@@ -384,15 +397,24 @@ async function submitRuleSet(): Promise<void> {
     ? current.map((x) => (x.id === editingId.value ? entry : x))
     : [...current, entry]
   const wasEditing = !!editingId.value
+  const prevTag = current.find((x) => x.id === editingId.value)?.tag ?? ''
   if (await persistRuleSets(next)) {
     const applyError = rsFormError.value
-    if (!applyError) {
-      rsNote.value = wasEditing
-        ? `已保存规则集 ${tag}；如地址或内容有变化，请点击「立即在线更新」`
-        : `已添加规则集 ${tag}；点击「立即在线更新」下载内容，在自定义规则中选择匹配方式「规则集标签」即可引用`
-    }
     resetRuleSetForm()
+    // Renaming a tag rewrites the rule_set references on the backend; reload
+    // so the custom rules list shows the new tag immediately.
+    if (wasEditing) await load()
     rsFormError.value = applyError
+    if (!applyError) {
+      if (wasEditing) {
+        rsNote.value =
+          prevTag && prevTag !== tag
+            ? `已保存规则集 ${tag}；引用 ${prevTag} 的自定义规则已同步改为 ${tag}，如地址或内容有变化请点击「立即在线更新」`
+            : `已保存规则集 ${tag}；如地址或内容有变化，请点击「立即在线更新」`
+      } else {
+        rsNote.value = `已添加规则集 ${tag}；点击「立即在线更新」下载内容，在自定义规则中选择匹配方式「规则集标签」即可引用`
+      }
+    }
   }
 }
 
@@ -434,51 +456,30 @@ async function removeRuleSet(item: CustomRuleSet): Promise<void> {
   rsNote.value = ''
   const current = (ruleSets.value?.items ?? []).map(toRuleSetInput).filter((x) => x.id !== item.id)
   if (await persistRuleSets(current)) {
-    if (!rsFormError.value) {
-      rsNote.value = `已删除规则集 ${item.tag} 及其下载文件；已从应用配置中移除`
-    }
+    const applyError = rsFormError.value
     if (editingId.value === item.id) resetRuleSetForm()
-    await refreshGeo()
-  }
-}
-
-/* --------------------------- default preset sets -------------------------- */
-function presetAdded(tag: string): boolean {
-  return (ruleSets.value?.items ?? []).some((x) => x.tag.toLowerCase() === tag.toLowerCase())
-}
-
-/** Add one of the built-in Loyalsoldier Surge presets, then download/convert
- *  every enabled rule-set so it is immediately selectable in custom rules. */
-async function addPresetRuleSet(preset: RuleSetPreset): Promise<void> {
-  if (rsSaving.value || rulesetBusy.value) return
-  rsNote.value = ''
-  rsFormError.value = ''
-  const current = (ruleSets.value?.items ?? []).map(toRuleSetInput)
-  if (current.some((x) => x.tag.toLowerCase() === preset.tag.toLowerCase())) {
-    rsNote.value = `规则集 ${preset.tag} 已存在`
-    return
-  }
-  const max = ruleSets.value?.max ?? 24
-  if (current.length >= max) {
-    rsFormError.value = `最多只能添加 ${max} 个自定义规则集`
-    return
-  }
-  const next: RuleSetInput[] = [
-    ...current,
-    {
-      id: '',
-      tag: preset.tag,
-      name: preset.name,
-      url: preset.url,
-      format: preset.format,
-      enabled: true,
-    },
-  ]
-  if (await persistRuleSets(next)) {
-    if (!rsFormError.value) {
-      rsNote.value = `已添加默认规则集 ${preset.tag}，正在在线下载并转换…`
-      await updateAllRuleSets()
+    // Removing a rule-set drops its references from custom rules on the backend.
+    await load()
+    rsFormError.value = applyError
+    if (!applyError) {
+      rsNote.value = `已删除规则集 ${item.tag} 及其下载文件；引用它的自定义规则已同步移除`
     }
+  }
+}
+
+/* --------------------------- rule-set display helpers --------------------- */
+function formatLabel(format: string): string {
+  if (format === 'surge') return 'Surge 自动转换'
+  if (format === 'source') return '源文件 .json'
+  if (format === 'binary') return '二进制 .srs'
+  return '自动识别'
+}
+
+function viaHost(raw: string): string {
+  try {
+    return new URL(raw).hostname
+  } catch {
+    return raw
   }
 }
 
@@ -1384,6 +1385,11 @@ async function checkDnsUpstream(): Promise<void> {
               <div class="rule-card-main">
                 <div class="rule-card-title">
                   <span class="custom-value mono">{{ ruleValueLabel(r) }}</span>
+                  <span
+                    v-if="r.kind === 'rule_set' && ruleSetMissing(r.value)"
+                    class="badge bad rule-rs-missing"
+                    title="规则集列表中没有这个标签（可能已被重命名或删除），请在下方规则集中确认"
+                  >规则集不存在</span>
                 </div>
                 <div class="rule-card-desc">
                   {{ customRuleDesc(r) }} · 出口 <strong class="rule-target-text">{{ ruleTargetLabel(r.action) }}</strong>
@@ -1421,7 +1427,7 @@ async function checkDnsUpstream(): Promise<void> {
       <section class="panel ruleset-manage-panel" :aria-busy="rulesetBusy || rsSaving || updateBusy">
         <div class="panel-head">
           <span class="panel-title">规则集与在线更新</span>
-          <span class="panel-sub">管理自定义规则集地址（.srs / .json）与在线更新；内容变化时自动重启内核生效</span>
+          <span class="panel-sub">管理自定义规则集地址（.srs / .json / Surge 规则集）与在线更新；默认已内置 4 个 Loyalsoldier 规则集，删除后可在下方重新添加；内容变化时自动重启内核生效</span>
           <span class="spacer"></span>
           <Button
             class="btn btn-sm rules-ref-open"
@@ -1480,33 +1486,6 @@ async function checkDnsUpstream(): Promise<void> {
             <span class="field-hint rs-dir">
               下载到 Geo 目录 <span class="mono">{{ ruleSets?.dir || '—' }}</span>，启用且已下载后以 <span class="mono">local</span> 规则集注入配置
             </span>
-          </div>
-
-          <div class="rs-presets">
-            <div class="rs-presets-head">
-              <span class="rs-presets-title">默认规则集</span>
-              <span class="field-hint">Loyalsoldier Surge 规则集已默认添加，删除后可一键补回；首次使用请点击「立即在线更新」下载并转换，之后可在自定义规则里按标签引用</span>
-            </div>
-            <div class="ruleset-grid">
-              <div v-for="p in DEFAULT_RULESET_PRESETS" :key="p.tag" class="ruleset-tile rs-preset-tile">
-                <div class="ruleset-tile-head">
-                  <span class="ruleset-name">{{ p.name }}</span>
-                  <span class="badge" :class="presetAdded(p.tag) ? 'ok' : 'info'">
-                    {{ presetAdded(p.tag) ? '已添加' : '未添加' }}
-                  </span>
-                </div>
-                <div class="ruleset-tile-meta">
-                  <span class="mono">{{ p.tag }}</span>
-                </div>
-                <div class="ruleset-tile-desc">{{ p.desc }}</div>
-                <Button
-                  class="btn btn-sm"
-                  :label="presetAdded(p.tag) ? '已添加' : '添加'"
-                  :disabled="presetAdded(p.tag) || rsSaving || rulesetBusy"
-                  @click="addPresetRuleSet(p)"
-                />
-              </div>
-            </div>
           </div>
 
           <div class="rs-form-card" :class="{ 'is-editing': !!editingId }">
@@ -1578,26 +1557,43 @@ async function checkDnsUpstream(): Promise<void> {
           <div v-if="rsNote" class="field-hint rs-msg" role="status" aria-live="polite">{{ rsNote }}</div>
 
           <div v-if="(ruleSets?.items ?? []).length" class="custom-ruleset-list">
-            <div v-for="item in ruleSets?.items" :key="item.id" class="custom-ruleset-row">
+            <div
+              v-for="item in ruleSets?.items"
+              :key="item.id"
+              class="custom-ruleset-row"
+              :class="{ 'is-off': !item.enabled }"
+            >
               <div class="crs-main">
                 <div class="crs-title">
                   <span class="mono crs-tag">{{ item.tag }}</span>
-                  <span v-if="item.name && item.name !== item.tag" class="crs-name">{{ item.name }}</span>
+                  <span v-if="item.name && item.name !== item.tag" class="crs-name" :title="item.name">{{ item.name }}</span>
                   <span class="badge" :class="item.installed ? 'ok' : item.last_error ? 'bad' : 'info'">
                     {{ item.installed ? '已下载' : item.last_error ? '下载失败' : '未下载' }}
                   </span>
-                  <span class="badge info">{{ item.format === 'source' ? '源文件 .json' : item.format === 'surge' ? 'Surge 自动转换' : '二进制 .srs' }}</span>
+                  <span class="crs-format">{{ formatLabel(item.format) }}</span>
+                  <span v-if="!item.enabled" class="crs-off-tag">已停用</span>
                 </div>
-                <div class="mono crs-url" :title="item.url">{{ item.url }}</div>
+                <div class="crs-url-row">
+                  <span class="mono crs-url" :title="item.url">{{ item.url }}</span>
+                </div>
                 <div class="crs-meta">
-                  <span v-if="item.installed">
-                    {{ fmtBytes(item.size) }} · 更新于
+                  <span v-if="item.installed" class="crs-meta-item">
+                    <span class="crs-meta-k">大小</span>{{ fmtBytes(item.size) }}
+                  </span>
+                  <span v-if="item.installed" class="crs-meta-item">
+                    <span class="crs-meta-k">更新</span>
                     {{ item.updated_at ? fmtShortDateTime(item.updated_at) : fmtShortDateTime(item.modified) }}
                   </span>
-                  <span v-else-if="item.checked_at">上次检查 {{ fmtShortDateTime(item.checked_at) }}</span>
-                  <span v-else>尚未下载，点击「立即在线更新」获取</span>
-                  <span v-if="item.fetched_via && item.fetched_via !== item.url" class="crs-via">
-                    经 {{ item.fetched_via }}
+                  <span v-else-if="item.checked_at" class="crs-meta-item">
+                    <span class="crs-meta-k">上次检查</span>{{ fmtShortDateTime(item.checked_at) }}
+                  </span>
+                  <span v-else class="crs-meta-hint">尚未下载，点击「立即在线更新」获取</span>
+                  <span
+                    v-if="item.fetched_via && item.fetched_via !== item.url"
+                    class="crs-via"
+                    :title="`经 ${item.fetched_via} 下载`"
+                  >
+                    经 {{ viaHost(item.fetched_via) }}
                   </span>
                   <span v-if="item.last_error" class="field-error crs-error" role="alert">{{ item.last_error }}</span>
                 </div>

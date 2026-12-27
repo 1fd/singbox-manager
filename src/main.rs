@@ -29,6 +29,7 @@ mod policy;
 mod releases;
 mod router;
 mod services;
+mod speed;
 mod state;
 mod staticfiles;
 mod subscription;
@@ -128,6 +129,8 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    rulesets::repair_policy_references(&state);
 
     let addr = cfg.addr.clone();
     let mode = cfg.mode.as_str();

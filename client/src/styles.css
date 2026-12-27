@@ -5565,31 +5565,71 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
 .rs-form-tip { flex: 1 1 240px; min-width: 0; }
 .rs-form-foot .btn { flex: none; }
 
-.custom-ruleset-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.custom-ruleset-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .custom-ruleset-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 14px;
+  padding: 13px 15px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
   background: var(--surface-2);
   min-width: 0;
+  transition: border-color .15s var(--ease), background-color .15s var(--ease);
 }
-.crs-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.custom-ruleset-row:hover { border-color: var(--border); background: var(--surface); }
+.custom-ruleset-row.is-off .crs-main { opacity: .62; }
+.crs-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .crs-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
-.crs-tag { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.crs-tag {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 20px;
+  color: var(--text);
+  padding: 1px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
 .crs-name {
   font-size: 12.5px;
   color: var(--muted);
-  max-width: 260px;
+  max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.crs-format {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.crs-off-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.crs-url-row { min-width: 0; }
 .crs-url {
+  display: block;
   font-size: 11.5px;
+  line-height: 17px;
   color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
@@ -5599,13 +5639,36 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
 .crs-meta {
   display: flex;
   align-items: center;
-  gap: 4px 10px;
+  gap: 6px 8px;
   flex-wrap: wrap;
   font-size: 11.5px;
   line-height: 16px;
   color: var(--faint);
 }
-.crs-via { color: var(--muted); overflow-wrap: anywhere; }
+.crs-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.crs-meta-k { color: var(--faint); }
+.crs-meta-hint { color: var(--faint); }
+.crs-via {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
 .crs-error { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
 .crs-actions {
   flex: none;
@@ -5614,6 +5677,7 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
   justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+  padding-top: 1px;
 }
 .crs-actions .switch { margin-right: 4px; }
 
@@ -5924,8 +5988,14 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
 }
 .node-group-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .node-group-head .badge { flex: none; text-transform: uppercase; letter-spacing: .03em; font-size: 11.5px; }
-.node-group-name { font-size: 14px; line-height: 19px; font-weight: 600; color: var(--text); }
-.node-group-tag { font-size: 12px; color: var(--faint); }
+.node-group-name {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  color: var(--text);
+  white-space: nowrap;
+}
 .node-group-count { font-size: 12px; color: var(--muted); }
 .node-group-desc { font-size: 12.5px; line-height: 17px; color: var(--muted); overflow-wrap: anywhere; }
 .group-interval-hint { font-size: 11.5px; color: var(--faint); white-space: nowrap; }
@@ -6014,6 +6084,11 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
   font-weight: 600;
   white-space: nowrap;
 }
+.group-member-cur.is-fastest {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
 .group-member-x {
   margin-left: auto;
   display: inline-grid;
@@ -6041,6 +6116,19 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
   white-space: nowrap;
 }
 .group-member-card.is-group .group-member-name { color: var(--accent); }
+.group-member-speed {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-member-speed.is-ok { color: var(--accent); font-weight: 600; }
+.group-member-speed.is-bad { color: var(--danger); }
+.group-member-speed.is-testing { color: var(--muted); }
+.group-member-speed.is-idle { color: var(--faint); }
 .group-member-delay {
   font-size: 11px;
   line-height: 14px;
@@ -6229,19 +6317,27 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
   .custom-row.rule-card { flex-wrap: wrap; }
 }
 
-/* Default rule-set presets (Loyalsoldier Surge rule-sets). */
-.rs-presets {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-bottom: 14px;
-  padding: 12px;
-  border: 1px solid var(--border-soft);
-  border-radius: 12px;
-  background: var(--surface-2);
+/* Node page tweaks (2026-12-27c): flags, clickable latency, no preset tiles. */
+.node-flag {
+  font-size: 14px;
+  line-height: 1;
+  flex: none;
 }
-.rs-presets-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.rs-presets-title { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; }
-.ruleset-tile-desc { font-size: 11.5px; line-height: 15px; color: var(--muted); overflow-wrap: anywhere; }
-.rs-presets .ruleset-tile .btn { align-self: flex-start; margin-top: 2px; }
-.rs-presets .ruleset-tile .btn:disabled { opacity: .7; }
+.delay-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color .15s var(--ease), background-color .15s var(--ease);
+}
+.delay-btn:hover:not(:disabled) { color: var(--accent); background: var(--fill-1); }
+.delay-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.delay-btn:disabled { cursor: default; opacity: .75; }
+.delay-label.is-testing { color: var(--muted); }
+@media (max-width: 900px) {
+  .custom-ruleset-row { gap: 10px; }
+  .crs-actions { justify-content: flex-start; padding-top: 0; }
+}

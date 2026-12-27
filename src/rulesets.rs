@@ -59,6 +59,47 @@ pub const DEFAULT_RULESET_PRESETS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Repair rule references left behind by renamed default presets.
+///
+/// The Loyalsoldier presets were originally tagged `loyalsoldier-proxy`,
+/// `loyalsoldier-icloud`, ...; a user who edits the tag (e.g. to `proxy`) used
+/// to leave custom rules pointing at the old tag, so the rules page and the
+/// rule-set list no longer showed the same names. When a rule-set with the
+/// preset URL exists under a different tag, rewrite the policy's `rule_set`
+/// references to that current tag.
+pub fn repair_policy_references(state: &crate::state::AppState) {
+    let items = state.rulesets.list();
+    let mut renames: Vec<(String, String)> = Vec::new();
+    for (old_tag, _name, url) in DEFAULT_RULESET_PRESETS {
+        if items.iter().any(|i| i.tag.eq_ignore_ascii_case(old_tag)) {
+            continue;
+        }
+        if let Some(cur) = items.iter().find(|i| i.url.trim() == *url) {
+            if !cur.tag.eq_ignore_ascii_case(old_tag) {
+                renames.push(((*old_tag).to_string(), cur.tag.clone()));
+            }
+        }
+    }
+    if renames.is_empty() {
+        return;
+    }
+    match state.policy.mutate_unbacked(|cfg| {
+        for (old, new) in &renames {
+            crate::policy::rename_rule_set_references(cfg, old, new);
+        }
+        Ok(())
+    }) {
+        Ok(_) => crate::logging::info(
+            "rule-set references migrated",
+            json!({ "renames": renames }),
+        ),
+        Err(e) => crate::logging::warn(
+            "rule-set reference migration failed",
+            json!({ "error": e.message }),
+        ),
+    }
+}
+
 fn default_format() -> String {
     "binary".into()
 }

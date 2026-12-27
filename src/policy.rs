@@ -28,8 +28,19 @@ pub const DEFAULT_DNS_SERVER: &str = "223.5.5.5";
 /// latency-based `urltest` group ("自动选择最快节点").
 pub const PROXY_GROUP: &str = "proxy";
 pub const FALLBACK_GROUP: &str = "Fallback";
-pub const FALLBACK_TEST_URL: &str = "http://cp.cloudflare.com/generate_204";
-pub const FALLBACK_INTERVAL: &str = "3m";
+/// Default Fallback probe: a small downloadable file so the same URL both
+/// feeds the kernel's urltest and lets the panel measure download speed
+/// (generate_204 has no body, so speed could not be derived from it).
+pub const FALLBACK_TEST_URL: &str = "https://speed.cloudflare.com/__down?bytes=262144";
+/// Previous default; migrated to [`FALLBACK_TEST_URL`] when opening an old
+/// policy so existing installs start showing download speed too.
+pub const LEGACY_FALLBACK_TEST_URL: &str = "http://cp.cloudflare.com/generate_204";
+/// Default Fallback speed-test interval: `0` disables automatic testing (the
+/// panel only tests on manual refresh; the compiled urltest outbound omits
+/// `interval` so sing-box falls back to its own default).
+pub const FALLBACK_INTERVAL: &str = "0";
+/// Previous default interval; migrated to `0` when opening an old policy.
+pub const LEGACY_FALLBACK_INTERVAL: &str = "3m";
 
 /// Bring a stored document up to the current schema. Returns whether anything
 /// changed, so `Store::open` only rewrites the file when it must.
@@ -68,6 +79,70 @@ fn migrate_schema(cfg: &mut PolicyConfig) -> bool {
         changed = true;
     }
     changed
+}
+
+/// Move the old Fallback defaults to the current ones: the probe URL used to
+/// be generate_204 (no body, so download speed could not be measured) and the
+/// interval used to default to `3m` (now `0` = automatic testing off). A
+/// user-chosen URL / interval is kept untouched. Runs on every start
+/// (idempotent), not only on schema upgrades.
+fn migrate_legacy_fallback_settings(cfg: &mut PolicyConfig) -> bool {
+    let mut changed = false;
+    for g in cfg.groups.iter_mut() {
+        if g.tag != FALLBACK_GROUP {
+            continue;
+        }
+        if g.url.trim() == LEGACY_FALLBACK_TEST_URL {
+            g.url = FALLBACK_TEST_URL.into();
+            changed = true;
+        }
+        if g.interval.trim() == LEGACY_FALLBACK_INTERVAL {
+            g.interval = FALLBACK_INTERVAL.into();
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// True when a Go duration string is absent or zero (`0`, `0s`, `0m0s`).
+/// `interval = 0` means "disable automatic refresh" in the panel; the kernel
+/// urltest outbound must then omit `interval` instead of receiving `0`.
+pub fn duration_is_zero(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return true;
+    }
+    if s.chars().all(|c| c == '0' || c == '.') {
+        return true;
+    }
+    let mut rest = s;
+    let mut any = false;
+    let mut non_zero = false;
+    while !rest.is_empty() {
+        let num_end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if num_end == 0 {
+            return false;
+        }
+        let Ok(num) = rest[..num_end].parse::<f64>() else {
+            return false;
+        };
+        let unit_end = rest[num_end..]
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .map(|i| num_end + i)
+            .unwrap_or(rest.len());
+        let unit = &rest[num_end..unit_end];
+        if !matches!(unit, "ns" | "us" | "µs" | "ms" | "s" | "m" | "h") {
+            return false;
+        }
+        if num != 0.0 {
+            non_zero = true;
+        }
+        any = true;
+        rest = &rest[unit_end..];
+    }
+    any && !non_zero
 }
 
 fn new_id(prefix: &str) -> String {
@@ -834,6 +909,90 @@ pub fn rename_references(cfg: &mut PolicyConfig, old: &str, new: &str) {
     }
 }
 
+/// Rewrite `rule_set` references from `old` to `new` in every route and DNS
+/// rule (used when a custom rule-set tag is renamed). An empty `new` removes
+/// the reference; a rule whose conditions become empty is disabled instead of
+/// silently matching all traffic. Returns whether anything changed.
+pub fn rename_rule_set_references(cfg: &mut PolicyConfig, old: &str, new: &str) -> bool {
+    if old.is_empty() || old == new {
+        return false;
+    }
+    let mut changed = false;
+    for r in cfg.rules.iter_mut() {
+        if rename_in_conditions(&mut r.conditions, &mut r.enabled, old, new) {
+            changed = true;
+        }
+    }
+    for r in cfg.dns.rules.iter_mut() {
+        if rename_in_conditions(&mut r.conditions, &mut r.enabled, old, new) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Rewrite `rule_set` in one rule's `conditions` object. Returns whether the
+/// conditions changed; disables the rule when removing the reference leaves it
+/// with no conditions at all (it would otherwise match every connection).
+fn rename_in_conditions(
+    conditions: &mut Value,
+    enabled: &mut bool,
+    old: &str,
+    new: &str,
+) -> bool {
+    let Some(obj) = conditions.as_object_mut() else {
+        return false;
+    };
+    let mut touched = false;
+    let mut drop_key = false;
+    match obj.get_mut("rule_set") {
+        Some(Value::Array(arr)) => {
+            let mut next: Vec<Value> = Vec::new();
+            for v in arr.iter() {
+                if v.as_str() == Some(old) {
+                    touched = true;
+                    if new.is_empty() {
+                        continue;
+                    }
+                    let nv = Value::String(new.to_string());
+                    if !next.contains(&nv) {
+                        next.push(nv);
+                    }
+                } else if !next.contains(v) {
+                    next.push(v.clone());
+                }
+            }
+            if touched {
+                *arr = next;
+                if arr.is_empty() {
+                    drop_key = true;
+                }
+            }
+        }
+        Some(Value::String(s)) => {
+            if s == old {
+                touched = true;
+                if new.is_empty() {
+                    drop_key = true;
+                } else {
+                    *s = new.to_string();
+                }
+            }
+        }
+        _ => {}
+    }
+    if !touched {
+        return false;
+    }
+    if drop_key {
+        obj.remove("rule_set");
+    }
+    if obj.is_empty() {
+        *enabled = false;
+    }
+    true
+}
+
 /// Keep group membership consistent with the node list after imports, edits
 /// or subscription refreshes:
 /// * drop members that no longer name an existing node/group (so pruning a
@@ -964,7 +1123,12 @@ pub fn compile_with(cfg: &PolicyConfig, rule_sets: Vec<Value>) -> Value {
                 o.insert("url".into(), Value::String(u));
             }
             if let Some(i) = empty_to_none(&g.interval) {
-                o.insert("interval".into(), Value::String(i));
+                // `0` / `0s` disables the panel's automatic refresh; sing-box
+                // rejects a zero interval, so leave the field out and let the
+                // kernel keep its built-in default.
+                if !duration_is_zero(&i) {
+                    o.insert("interval".into(), Value::String(i));
+                }
             }
         }
         outbounds.push(Value::Object(o));
@@ -1302,11 +1466,15 @@ impl Store {
             // the UI shows. `schema_version` must be bumped *before* the write,
             // otherwise the migrated file still claims the old version.
             let upgrade = parsed.schema_version < SCHEMA_VERSION;
+            let mut dirty = upgrade;
             if upgrade {
                 migrate_schema(&mut parsed);
             }
+            if migrate_legacy_fallback_settings(&mut parsed) {
+                dirty = true;
+            }
             parsed.schema_version = SCHEMA_VERSION;
-            if upgrade {
+            if dirty {
                 let text = serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())?;
                 crate::platform::atomic_write(&path, &format!("{text}\n"))?;
             }
@@ -2827,13 +2995,111 @@ mod tests {
             .expect("Fallback outbound");
         assert_eq!(fallback["type"], "urltest");
         assert_eq!(fallback["url"], FALLBACK_TEST_URL);
-        assert_eq!(fallback["interval"], FALLBACK_INTERVAL);
+        assert_eq!(FALLBACK_INTERVAL, "0");
+        assert!(
+            fallback.get("interval").is_none(),
+            "default interval 0 (off) must be omitted"
+        );
         assert!(fallback.get("default").is_none(), "urltest must not carry default");
         assert!(fallback["outbounds"].as_array().unwrap().iter().any(|m| m == "hk"));
         assert!(!fallback["outbounds"].as_array().unwrap().iter().any(|m| m == "direct"));
         let proxy = outbounds.iter().find(|o| o["tag"] == PROXY_GROUP).unwrap();
         assert_eq!(proxy["type"], "selector");
         assert_eq!(proxy["default"], FALLBACK_GROUP);
+
+        // An explicit non-zero interval is passed through to the kernel.
+        cfg.groups
+            .iter_mut()
+            .find(|g| g.tag == FALLBACK_GROUP)
+            .unwrap()
+            .interval = "3m".into();
+        let out = compile_with(&cfg, vec![]);
+        let fallback = out["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == FALLBACK_GROUP)
+            .unwrap();
+        assert_eq!(fallback["interval"], "3m");
+    }
+
+    #[test]
+    fn zero_interval_is_omitted_and_legacy_fallback_url_is_migrated() {
+        assert!(duration_is_zero("0"));
+        assert!(duration_is_zero("0s"));
+        assert!(duration_is_zero("0m0s"));
+        assert!(duration_is_zero(""));
+        assert!(!duration_is_zero("3m"));
+        assert!(!duration_is_zero("500ms"));
+
+        let mut cfg = PolicyConfig::default();
+        cfg.nodes.push(node("hk"));
+        sync_groups_with_nodes(&mut cfg, &["hk".to_string()]);
+        let fallback = cfg.groups.iter_mut().find(|g| g.tag == FALLBACK_GROUP).unwrap();
+        fallback.url = LEGACY_FALLBACK_TEST_URL.into();
+        fallback.interval = LEGACY_FALLBACK_INTERVAL.into();
+        assert!(migrate_legacy_fallback_settings(&mut cfg));
+        let fallback = cfg.groups.iter().find(|g| g.tag == FALLBACK_GROUP).unwrap();
+        assert_eq!(fallback.url, FALLBACK_TEST_URL, "legacy test URL migrates");
+        assert_eq!(fallback.interval, FALLBACK_INTERVAL, "legacy interval migrates to 0");
+        assert!(!migrate_legacy_fallback_settings(&mut cfg), "migration is idempotent");
+        let out = compile_with(&cfg, vec![]);
+        let outbounds = out["outbounds"].as_array().unwrap();
+        let compiled = outbounds.iter().find(|o| o["tag"] == FALLBACK_GROUP).unwrap();
+        assert!(compiled.get("interval").is_none(), "zero interval must be omitted");
+    }
+
+    #[test]
+    fn rename_rule_set_references_rewrites_route_and_dns_rules() {
+        let mut cfg = PolicyConfig::default();
+        cfg.rules.push(Rule {
+            id: new_id("rl"),
+            name: "自定义·old-rs".into(),
+            outbound: PROXY_GROUP.into(),
+            conditions: json!({ "rule_set": ["old-rs"], "network": ["tcp"] }),
+            invert: false,
+            enabled: true,
+        });
+        cfg.rules.push(Rule {
+            id: new_id("rl"),
+            name: "自定义·only-old".into(),
+            outbound: PROXY_GROUP.into(),
+            conditions: json!({ "rule_set": ["old-rs"] }),
+            invert: false,
+            enabled: true,
+        });
+        cfg.dns.rules.push(DnsRule {
+            id: new_id("dr"),
+            name: "dns-old".into(),
+            server: "local".into(),
+            conditions: json!({ "rule_set": ["old-rs"] }),
+            invert: false,
+            enabled: true,
+        });
+
+        assert!(rename_rule_set_references(&mut cfg, "old-rs", "new-rs"));
+        let mixed = cfg.rules.iter().find(|r| r.name == "自定义·old-rs").unwrap();
+        assert_eq!(mixed.conditions["rule_set"], json!(["new-rs"]));
+        assert_eq!(mixed.conditions["network"], json!(["tcp"]));
+        let only = cfg.rules.iter().find(|r| r.name == "自定义·only-old").unwrap();
+        assert_eq!(only.conditions["rule_set"], json!(["new-rs"]));
+        assert!(only.enabled);
+        let dns = cfg.dns.rules.iter().find(|r| r.name == "dns-old").unwrap();
+        assert_eq!(dns.conditions["rule_set"], json!(["new-rs"]));
+        assert!(!rename_rule_set_references(&mut cfg, "missing", "x"));
+
+        // Removing a reference disables a rule that would otherwise match all.
+        assert!(rename_rule_set_references(&mut cfg, "new-rs", ""));
+        let mixed = cfg.rules.iter().find(|r| r.name == "自定义·old-rs").unwrap();
+        assert!(mixed.conditions.get("rule_set").is_none());
+        assert_eq!(mixed.conditions["network"], json!(["tcp"]));
+        assert!(mixed.enabled);
+        let only = cfg.rules.iter().find(|r| r.name == "自定义·only-old").unwrap();
+        assert!(only.conditions.get("rule_set").is_none());
+        assert!(!only.enabled, "empty conditions must be disabled");
+        let dns = cfg.dns.rules.iter().find(|r| r.name == "dns-old").unwrap();
+        assert!(dns.conditions.get("rule_set").is_none());
+        assert!(!dns.enabled);
     }
 
     #[test]
