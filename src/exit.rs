@@ -88,9 +88,9 @@ pub async fn probe(cfg: &Config, node: &Node) -> Result<ExitInfo, String> {
     probe_via_temp_kernel(cfg, node).await
 }
 
-/// Start a one-node sing-box with a local SOCKS inbound. Used by both the
-/// exit-geolocation probe and the download-speed probe; callers must `stop()`
-/// it (which kills the child and removes the temp directory).
+/// Start a one-node sing-box with a local SOCKS inbound for the exit
+/// geolocation probe; callers must `stop()` it (which kills the child and
+/// removes the temp directory).
 pub(crate) struct TempKernel {
     pub port: u16,
     child: tokio::process::Child,

@@ -37,7 +37,7 @@ export const BUILTIN_NODE_TAGS = ['direct', 'block'] as const
 export const PROXY_GROUP = 'proxy'
 /** Latency-based `urltest` group ("自动选择最快节点"). */
 export const FALLBACK_GROUP = 'Fallback'
-export const FALLBACK_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=262144'
+export const FALLBACK_TEST_URL = 'http://cp.cloudflare.com/generate_204'
 export const FALLBACK_INTERVAL = '0'
 
 /** Built-in preset rule-sets (Loyalsoldier Surge rules) are seeded once on the

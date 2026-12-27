@@ -201,7 +201,6 @@ pub fn build(cfg: &Config, status: &StatusSnapshot, policy: &PolicyConfig) -> Va
             "apply": "/api/v1/policy/apply",
             "delay_history": "/api/v1/runtime/delay/history",
             "exit_probe": "/api/v1/runtime/exit/probe",
-            "speed_probe": "/api/v1/runtime/speed",
             "download_settings": "/api/v1/settings/download",
         },
         "limits": {

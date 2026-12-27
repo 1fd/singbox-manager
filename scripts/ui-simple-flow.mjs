@@ -492,9 +492,9 @@ try {
     JSON.stringify({ proxy: gr.proxy?.members, Fallback: gr.Fallback?.members }),
   )
   check(
-    'Fallback 为自动测速组，默认关闭自动测速（间隔 0）并使用下载测速地址',
+    'Fallback 为自动测速组，默认关闭自动测速（间隔 0）并使用 204 测速地址',
     gr.Fallback?.strategy === 'urltest' &&
-      gr.Fallback?.url === 'https://speed.cloudflare.com/__down?bytes=262144' &&
+      gr.Fallback?.url === 'http://cp.cloudflare.com/generate_204' &&
       gr.Fallback?.interval === '0' &&
       gr.proxy?.strategy === 'selector' &&
       gr.proxy?.default === 'Fallback',
@@ -520,7 +520,7 @@ try {
       gu.proxyText.includes('PROXY') &&
       gu.proxyText.includes('Manual-1') &&
       gu.fallbackText.includes('FALLBACK') &&
-      gu.fallbackText.includes('speed.cloudflare.com/__down?bytes=262144') &&
+      gu.fallbackText.includes('cp.cloudflare.com/generate_204') &&
       !gu.proxyText.includes('SELECTOR') &&
       !gu.fallbackText.includes('URLTEST') &&
       gu.fallbackText.includes('Manual-1') &&
@@ -706,7 +706,7 @@ try {
     outbounds0.proxy?.type === 'selector' &&
       outbounds0.proxy?.default === 'Manual-1' &&
       outbounds0.Fallback?.type === 'urltest' &&
-      outbounds0.Fallback?.url === 'https://speed.cloudflare.com/__down?bytes=262144' &&
+      outbounds0.Fallback?.url === 'http://cp.cloudflare.com/generate_204' &&
       (outbounds0.Fallback?.outbounds ?? []).includes('Manual-1') &&
       !(outbounds0.Fallback?.outbounds ?? []).includes('direct'),
     JSON.stringify({ proxy: outbounds0.proxy, fallback: outbounds0.Fallback }),

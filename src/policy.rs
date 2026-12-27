@@ -28,13 +28,13 @@ pub const DEFAULT_DNS_SERVER: &str = "223.5.5.5";
 /// latency-based `urltest` group ("自动选择最快节点").
 pub const PROXY_GROUP: &str = "proxy";
 pub const FALLBACK_GROUP: &str = "Fallback";
-/// Default Fallback probe: a small downloadable file so the same URL both
-/// feeds the kernel's urltest and lets the panel measure download speed
-/// (generate_204 has no body, so speed could not be derived from it).
-pub const FALLBACK_TEST_URL: &str = "https://speed.cloudflare.com/__down?bytes=262144";
-/// Previous default; migrated to [`FALLBACK_TEST_URL`] when opening an old
-/// policy so existing installs start showing download speed too.
-pub const LEGACY_FALLBACK_TEST_URL: &str = "http://cp.cloudflare.com/generate_204";
+/// Default Fallback probe URL: a lightweight 204 endpoint. The urltest group
+/// picks the member with the lowest latency, so the panel measures latency
+/// with the same URL.
+pub const FALLBACK_TEST_URL: &str = "http://cp.cloudflare.com/generate_204";
+/// Previous default while the download-speed probe was tried; migrated back
+/// to [`FALLBACK_TEST_URL`] when opening an old policy.
+pub const LEGACY_FALLBACK_TEST_URL: &str = "https://speed.cloudflare.com/__down?bytes=262144";
 /// Default Fallback speed-test interval: `0` disables automatic testing (the
 /// panel only tests on manual refresh; the compiled urltest outbound omits
 /// `interval` so sing-box falls back to its own default).
@@ -81,11 +81,11 @@ fn migrate_schema(cfg: &mut PolicyConfig) -> bool {
     changed
 }
 
-/// Move the old Fallback defaults to the current ones: the probe URL used to
-/// be generate_204 (no body, so download speed could not be measured) and the
-/// interval used to default to `3m` (now `0` = automatic testing off). A
-/// user-chosen URL / interval is kept untouched. Runs on every start
-/// (idempotent), not only on schema upgrades.
+/// Move the old Fallback defaults to the current ones: the probe URL was
+/// temporarily the speed.cloudflare download URL and the interval used to
+/// default to `3m` (now `0` = automatic testing off). A user-chosen URL /
+/// interval is kept untouched. Runs on every start (idempotent), not only on
+/// schema upgrades.
 fn migrate_legacy_fallback_settings(cfg: &mut PolicyConfig) -> bool {
     let mut changed = false;
     for g in cfg.groups.iter_mut() {

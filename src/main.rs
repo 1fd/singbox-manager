@@ -29,7 +29,6 @@ mod policy;
 mod releases;
 mod router;
 mod services;
-mod speed;
 mod state;
 mod staticfiles;
 mod subscription;

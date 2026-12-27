@@ -173,7 +173,7 @@ try {
   const manualNode = pol.nodes.find((n) => n.tag === 'Manual-Test')
   check('手动节点写入策略且 TLS 参数正确', manualNode?.type === 'vless' && manualNode?.extra?.uuid === 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' && manualNode?.extra?.tls?.enabled === true && manualNode?.extra?.tls?.server_name === 'manual.example.com', JSON.stringify({ type: manualNode?.type, tls: manualNode?.extra?.tls }))
   const fbGroup = pol.groups.find((g) => g.tag === 'Fallback')
-  check('新节点自动加入 proxy 与 Fallback 节点组', pol.groups.find((g) => g.tag === 'proxy')?.members.includes('Manual-Test') && fbGroup?.members.includes('Manual-Test') && fbGroup?.strategy === 'urltest' && fbGroup?.url === 'https://speed.cloudflare.com/__down?bytes=262144' && fbGroup?.interval === '0', JSON.stringify(pol.groups))
+  check('新节点自动加入 proxy 与 Fallback 节点组', pol.groups.find((g) => g.tag === 'proxy')?.members.includes('Manual-Test') && fbGroup?.members.includes('Manual-Test') && fbGroup?.strategy === 'urltest' && fbGroup?.url === 'http://cp.cloudflare.com/generate_204' && fbGroup?.interval === '0', JSON.stringify(pol.groups))
 
   // 订阅链接：在线添加 + 在线更新
   await clickSeg('.add-panel-head', '订阅链接')
@@ -346,7 +346,7 @@ try {
   check('全局代理模式编译为无条件 → proxy', globalRules.some((r) => r.action === 'route' && r.outbound === 'proxy' && !r.rule_set && !r.domain_suffix && !r.ip_is_private && !r.invert) && globalCfg.route?.final === 'proxy', JSON.stringify(globalRules.slice(-2)).slice(0, 160))
   check('全局代理模式不再包含 geosite-cn 直连规则', !globalRules.some((r) => r.outbound === 'direct' && JSON.stringify(r).includes('geosite-cn')), JSON.stringify(globalRules).slice(0, 160))
   const globalOutbounds = Object.fromEntries((globalCfg.outbounds ?? []).map((o) => [o.tag, o]))
-  check('编译结果包含 selector（proxy）与 urltest（Fallback，下载测速地址）节点组', globalOutbounds.proxy?.type === 'selector' && (globalOutbounds.proxy?.outbounds ?? []).includes(globalOutbounds.proxy?.default) && (globalOutbounds.proxy?.outbounds ?? []).includes('Fallback') && globalOutbounds.Fallback?.type === 'urltest' && globalOutbounds.Fallback?.url === 'https://speed.cloudflare.com/__down?bytes=262144' && globalOutbounds.Fallback?.interval === undefined && (globalOutbounds.Fallback?.outbounds ?? []).includes('Sub-C') && !(globalOutbounds.Fallback?.outbounds ?? []).includes('direct'), JSON.stringify({ proxy: globalOutbounds.proxy, fallback: globalOutbounds.Fallback }))
+  check('编译结果包含 selector（proxy）与 urltest（Fallback，204 测速地址）节点组', globalOutbounds.proxy?.type === 'selector' && (globalOutbounds.proxy?.outbounds ?? []).includes(globalOutbounds.proxy?.default) && (globalOutbounds.proxy?.outbounds ?? []).includes('Fallback') && globalOutbounds.Fallback?.type === 'urltest' && globalOutbounds.Fallback?.url === 'http://cp.cloudflare.com/generate_204' && globalOutbounds.Fallback?.interval === undefined && (globalOutbounds.Fallback?.outbounds ?? []).includes('Sub-C') && !(globalOutbounds.Fallback?.outbounds ?? []).includes('direct'), JSON.stringify({ proxy: globalOutbounds.proxy, fallback: globalOutbounds.Fallback }))
   await writeFile(path.join(OUT, 'compiled-global.json'), JSON.stringify(globalCfg, null, 2))
 
   // 直连模式：保存后编译结果应写入无条件直连路由

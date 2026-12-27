@@ -6116,19 +6116,6 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
   white-space: nowrap;
 }
 .group-member-card.is-group .group-member-name { color: var(--accent); }
-.group-member-speed {
-  font-size: 11px;
-  line-height: 14px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.group-member-speed.is-ok { color: var(--accent); font-weight: 600; }
-.group-member-speed.is-bad { color: var(--danger); }
-.group-member-speed.is-testing { color: var(--muted); }
-.group-member-speed.is-idle { color: var(--faint); }
 .group-member-delay {
   font-size: 11px;
   line-height: 14px;

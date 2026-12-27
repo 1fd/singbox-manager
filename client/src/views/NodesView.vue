@@ -10,7 +10,7 @@ import Textarea from 'primevue/textarea'
 import Icon from '@/components/Icon.vue'
 import NodeFieldsForm from '@/components/NodeFieldsForm.vue'
 import { getErrorMessage } from '@/api/errors'
-import { runtimeApi, type SpeedInfo } from '@/api/runtime'
+import { runtimeApi } from '@/api/runtime'
 import { useToast } from '@/composables/useToast'
 import {
   FALLBACK_GROUP,
@@ -179,17 +179,16 @@ function memberHasDelay(tag: string): boolean {
   return isProxyNodeTag(tag) || tag === FALLBACK_GROUP
 }
 
-/** Accessible label for a member card: name, download speed (Fallback) and latency. */
+/** Accessible label for a member card: name and latency. */
 function memberAria(g: GroupItem, m: string): string {
   const parts = [memberLabel(m)]
-  if (g.tag === FALLBACK_GROUP && isProxyNodeTag(m)) parts.push(`速度 ${speedLabel(m)}`)
-  if (memberHasDelay(m)) parts.push(delayLabel(m))
+  if (memberHasDelay(m)) parts.push(memberDelayLabel(g, m))
   return parts.join(' · ')
 }
 
 function groupDesc(g: GroupItem): string {
   if (g.tag === FALLBACK_GROUP) {
-    return `按下载速度自动选择最快的节点 · 测速地址 ${g.url || FALLBACK_TEST_URL} · 测速间隔 ${durationLabel(g.interval || FALLBACK_INTERVAL)}`
+    return `按测速地址与间隔自动选择延迟最低（最快）的节点 · 测速地址 ${g.url || FALLBACK_TEST_URL} · 测速间隔 ${durationLabel(g.interval || FALLBACK_INTERVAL)}`
   }
   return `${GROUP_META[g.tag]?.desc ?? ''} · 当前出口：${memberLabel(g.default || 'direct')}`
 }
@@ -526,86 +525,40 @@ async function submitEdit(): Promise<void> {
 }
 
 /* ------------------------------ node actions ----------------------------- */
-const delays = ref<Record<string, number | null | 'testing'>>({})
-const speeds = ref<Record<string, SpeedInfo | null | 'testing'>>({})
+type DelayMap = Record<string, number | null | 'testing'>
 
-async function testDelay(tag: string, url = '', silent = false): Promise<void> {
-  delays.value = { ...delays.value, [tag]: 'testing' }
+/** Per-node latency readings (node list + proxy group cards). */
+const delays = ref<DelayMap>({})
+/** Fallback member readings measured with the Fallback group's own probe URL.
+ *  Kept separate so ranking inside `Fallback` never depends on measurements
+ *  taken from the `proxy` group or the node list. */
+const fbDelays = ref<DelayMap>({})
+
+async function testDelay(
+  tag: string,
+  url = '',
+  silent = false,
+  map: 'node' | 'fallback' = 'node',
+): Promise<void> {
+  const target = map === 'fallback' ? fbDelays : delays
+  target.value = { ...target.value, [tag]: 'testing' }
   try {
     const res = await runtimeApi.delay(tag, url || undefined, url ? 8000 : undefined)
-    delays.value = { ...delays.value, [tag]: res.delay }
+    target.value = { ...target.value, [tag]: res.delay }
   } catch (e) {
-    delays.value = { ...delays.value, [tag]: null }
+    target.value = { ...target.value, [tag]: null }
     if (!silent) toast.error(`测速失败：${getErrorMessage(e)}`)
   }
 }
 
-/** Download-speed probe for one or more nodes; the measured time to first
- *  byte is also stored as the node's latency reading. */
-async function testSpeed(tags: string[], url = '', silent = true): Promise<void> {
-  if (!tags.length) return
-  const mark: Record<string, SpeedInfo | null | 'testing'> = {}
-  for (const tag of tags) mark[tag] = 'testing'
-  speeds.value = { ...speeds.value, ...mark }
-  try {
-    const res = await runtimeApi.speed(tags, url)
-    const next: Record<string, SpeedInfo | null> = {}
-    for (const tag of tags) next[tag] = null
-    for (const r of res.results) next[r.tag] = r.speed
-    speeds.value = { ...speeds.value, ...next }
-    const delayPatch: Record<string, number> = {}
-    for (const r of res.results) delayPatch[r.tag] = r.speed.latency_ms
-    if (Object.keys(delayPatch).length) delays.value = { ...delays.value, ...delayPatch }
-    if (!silent) {
-      if (!res.results.length) {
-        const first = res.errors[0]?.error
-        toast.error(first ? `测速失败：${first}` : '测速失败')
-      } else if (res.errors.length) {
-        toast.warn(`已刷新 ${res.results.length} 个节点速度，${res.errors.length} 个失败`)
-      } else {
-        toast.success('下载速度已刷新')
-      }
-    }
-  } catch (e) {
-    const failed: Record<string, SpeedInfo | null> = {}
-    for (const tag of tags) failed[tag] = null
-    speeds.value = { ...speeds.value, ...failed }
-    if (!silent) toast.error(`测速失败：${getErrorMessage(e)}`)
-  }
-}
-
-function formatSpeed(bps: number): string {
-  if (bps >= 1024 * 1024) return `${(bps / 1024 / 1024).toFixed(2)} MB/s`
-  if (bps >= 1024) return `${(bps / 1024).toFixed(0)} KB/s`
-  return `${bps} B/s`
-}
-
-function speedLabel(tag: string): string {
-  const v = speeds.value[tag]
-  if (v === 'testing') return '测速中…'
-  if (v === undefined) return '未测速'
-  if (v === null) return '测速失败'
-  return formatSpeed(v.bytes_per_sec)
-}
-
-function speedClass(tag: string): string {
-  const v = speeds.value[tag]
-  if (v === 'testing') return 'is-testing'
-  if (v === undefined) return 'is-idle'
-  if (v === null) return 'is-bad'
-  return 'is-ok'
-}
-
-function delayLabel(tag: string): string {
-  const v = delays.value[tag]
+function delayText(v: number | null | 'testing' | undefined): string {
   if (v === 'testing') return '测速中…'
   if (v === undefined) return '未测速'
   if (v === null) return '超时'
   return `${v} ms`
 }
 
-function delayClass(tag: string): string {
-  const v = delays.value[tag]
+function delayTone(v: number | null | 'testing' | undefined): string {
   if (v === 'testing') return 'is-testing'
   if (v === undefined) return 'is-idle'
   if (v === null) return 'is-bad'
@@ -614,26 +567,42 @@ function delayClass(tag: string): string {
   return 'is-slow'
 }
 
-/** Fastest member of an auto group: highest measured download speed. Empty
- *  until a speed probe has run — never derived from latency or the proxy
- *  group's selection, so the two groups stay independent. */
+function delayLabel(tag: string): string {
+  return delayText(delays.value[tag])
+}
+
+/** Fallback members read from their own map; everything else from `delays`. */
+function memberDelayValue(g: GroupItem, m: string): number | null | 'testing' | undefined {
+  return g.tag === FALLBACK_GROUP && isProxyNodeTag(m) ? fbDelays.value[m] : delays.value[m]
+}
+
+function memberDelayLabel(g: GroupItem, m: string): string {
+  return delayText(memberDelayValue(g, m))
+}
+
+function memberDelayClass(g: GroupItem, m: string): string {
+  return delayTone(memberDelayValue(g, m))
+}
+
+/** Fastest member of an auto group: lowest measured latency. Empty until a
+ *  latency probe has run — never derived from the proxy group's selection, so
+ *  the two groups stay independent. */
 function fastestMember(g: GroupItem): string {
   let best = ''
-  let bestSpeed = -1
+  let bestDelay = Infinity
   for (const m of g.members) {
-    const s = speeds.value[m]
-    if (s && typeof s === 'object' && s.bytes_per_sec > bestSpeed) {
+    const v = fbDelays.value[m]
+    if (typeof v === 'number' && v < bestDelay) {
       best = m
-      bestSpeed = s.bytes_per_sec
+      bestDelay = v
     }
   }
   return best
 }
 
 /** Selection is tracked per group: the selector highlights its configured
- *  default, the urltest group highlights the member with the highest download
- *  speed. Selecting a node in `proxy` must not mark it as selected in
- *  `Fallback`. */
+ *  default, the urltest group highlights the member with the lowest latency.
+ *  Selecting a node in `proxy` must not mark it as selected in `Fallback`. */
 function groupSelected(g: GroupItem, m: string): boolean {
   if (g.tag === FALLBACK_GROUP) return m === fastestMember(g)
   return m === currentTag.value
@@ -641,8 +610,8 @@ function groupSelected(g: GroupItem, m: string): boolean {
 
 const refreshingAll = ref(false)
 
-/** Top-right refresh: re-measure latency for every node in the list (plus the
- *  Fallback group card) in parallel, then refresh the Fallback speed test. */
+/** Top-right refresh: re-measure latency for every node in the list plus the
+ *  Fallback group and its members (using the Fallback probe URL) in parallel. */
 async function refreshAllDelays(): Promise<void> {
   if (refreshingAll.value || !policy.value) return
   const tags = nodes.value.map((n) => n.tag)
@@ -653,10 +622,15 @@ async function refreshAllDelays(): Promise<void> {
   refreshingAll.value = true
   try {
     const fb = policy.value.groups.find((g) => g.tag === FALLBACK_GROUP)
+    const fbUrl = fallbackTestUrl()
     const tasks: Promise<void>[] = tags.map((tag) => testDelay(tag, '', true))
-    if (fb) tasks.push(testDelay(FALLBACK_GROUP, fallbackTestUrl(), true))
+    if (fb) {
+      for (const m of fb.members) {
+        if (isProxyNodeTag(m)) tasks.push(testDelay(m, fbUrl, true, 'fallback'))
+      }
+      tasks.push(testDelay(FALLBACK_GROUP, fbUrl, true))
+    }
     await Promise.all(tasks)
-    if (fb && fb.members.some((m) => isProxyNodeTag(m))) await refreshFallbackDelays(false)
     const failed = tags.filter((tag) => delays.value[tag] === null).length
     if (failed === tags.length) toast.error('全部节点测速失败')
     else if (failed > 0) toast.warn(`已刷新全部节点延迟，${failed} 个节点超时`)
@@ -709,7 +683,7 @@ function durationLabel(raw: string): string {
   return raw.trim()
 }
 
-/** Fallback auto speed-test cadence: the group's own 「测速间隔」 setting;
+/** Fallback auto latency-test cadence: the group's own 「测速间隔」 setting;
  *  `0` disables the automatic test (manual refresh still works). */
 const fallbackIntervalMs = computed(() => {
   const g = policy.value?.groups.find((x) => x.tag === FALLBACK_GROUP)
@@ -752,8 +726,9 @@ function armFallbackTimer(): void {
   scheduleFallbackTimer()
 }
 
-/** Measure download speed for every member of the current Fallback group
- *  (and the auto group's own latency) — only this node group is touched. */
+/** Measure latency for every member of the current Fallback group (and the
+ *  auto group itself) with the group's probe URL — only this node group is
+ *  touched. */
 async function refreshFallbackDelays(manual = false): Promise<void> {
   if (!policy.value || fallbackTesting.value) return
   const g = policy.value.groups.find((x) => x.tag === FALLBACK_GROUP)
@@ -768,7 +743,7 @@ async function refreshFallbackDelays(manual = false): Promise<void> {
   try {
     const url = g.url?.trim() || FALLBACK_TEST_URL
     await Promise.all([
-      testSpeed(tags, url, true),
+      ...tags.map((tag) => testDelay(tag, url, true, 'fallback')),
       // Also measure the auto group itself so its card in the proxy group
       // shows the current lowest latency instead of staying "未测速".
       testDelay(FALLBACK_GROUP, url, true),
@@ -777,10 +752,10 @@ async function refreshFallbackDelays(manual = false): Promise<void> {
     fallbackTesting.value = false
     if (nodesAlive && fallbackIntervalMs.value > 0) scheduleFallbackTimer()
     if (manual) {
-      const failed = tags.filter((tag) => speeds.value[tag] === null).length
+      const failed = tags.filter((tag) => fbDelays.value[tag] === null).length
       if (failed === tags.length) toast.error('Fallback 节点测速全部失败')
-      else if (failed > 0) toast.warn(`Fallback 速度已刷新，${failed} 个节点失败`)
-      else toast.success('Fallback 节点下载速度已刷新')
+      else if (failed > 0) toast.warn(`Fallback 延迟已刷新，${failed} 个节点失败`)
+      else toast.success('Fallback 节点延迟已刷新')
     }
   }
 }
@@ -803,7 +778,7 @@ onBeforeUnmount(() => {
 })
 
 /** Clicking a member card selects it as the current node and refreshes its
- *  latency (Fallback members: download speed) in the same gesture. */
+ *  latency in the same gesture. */
 async function onMemberClick(g: GroupItem, m: string): Promise<void> {
   if (!policy.value || acting.value) return
   const isNode = isProxyNodeTag(m)
@@ -811,7 +786,7 @@ async function onMemberClick(g: GroupItem, m: string): Promise<void> {
   if (g.tag === PROXY_GROUP || g.tag === FALLBACK_GROUP) {
     if (m !== currentTag.value) await setCurrent(m)
   }
-  if (g.tag === FALLBACK_GROUP && isNode) void testSpeed([m], fallbackTestUrl(), true)
+  if (g.tag === FALLBACK_GROUP && isNode) void testDelay(m, fallbackTestUrl(), true, 'fallback')
   else if (isNode || isAutoGroup) void testDelay(m, fallbackTestUrl(), true)
 }
 
@@ -922,7 +897,7 @@ async function applyAfterChange(reason: string): Promise<void> {
     <div class="page-head">
       <div>
         <h1>节点</h1>
-        <div class="sub">点击节点组卡片即可设为当前节点并刷新延迟/速度；Fallback 按下载速度选择最快节点；点击节点列表中的延迟可单独测速，右上角刷新测全部节点；节点可拖进上方节点组</div>
+        <div class="sub">点击节点组卡片即可设为当前节点并刷新延迟；Fallback 按延迟最低选择最快节点；点击节点列表中的延迟可单独测速，右上角刷新测全部节点；节点可拖进上方节点组</div>
       </div>
       <span class="spacer"></span>
       <div class="page-meta">
@@ -972,7 +947,7 @@ async function applyAfterChange(reason: string): Promise<void> {
             <template v-if="g.tag === FALLBACK_GROUP">
               <span
                 class="group-interval-hint"
-                :title="fallbackIntervalMs > 0 ? `按设置的测速间隔自动测速并选择下载速度最快的节点` : '自动测速已关闭，可点击刷新按钮手动测速'"
+                :title="fallbackIntervalMs > 0 ? `按设置的测速间隔自动测速并选择延迟最低的节点` : '自动测速已关闭，可点击刷新按钮手动测速'"
               >
                 {{ fallbackIntervalMs > 0 ? `自动测速每 ${fallbackIntervalLabel}` : '自动测速已关闭' }}
               </span>
@@ -981,8 +956,8 @@ async function applyAfterChange(reason: string): Promise<void> {
                 class="group-icon-btn"
                 :class="{ 'is-busy': fallbackTesting }"
                 :disabled="fallbackTesting"
-                title="立即刷新当前节点组（Fallback）的下载速度"
-                aria-label="刷新 Fallback 节点组下载速度"
+                title="立即刷新当前节点组（Fallback）的延迟"
+                aria-label="刷新 Fallback 节点组延迟"
                 @click="refreshFallbackDelays(true)"
               >
                 <Icon name="refresh" :size="13" />
@@ -1009,7 +984,7 @@ async function applyAfterChange(reason: string): Promise<void> {
                 <InputText
                   id="fallback-test-url"
                   v-model="fbForm.url"
-                  placeholder="https://speed.cloudflare.com/__down?bytes=262144"
+                  placeholder="http://cp.cloudflare.com/generate_204"
                   spellcheck="false"
                   autocomplete="off"
                 />
@@ -1027,7 +1002,7 @@ async function applyAfterChange(reason: string): Promise<void> {
             </div>
             <div class="fallback-settings-foot">
               <span class="field-hint">
-                按此测速地址下载测速，自动选择下载速度最快的节点；测速间隔填 0 表示关闭自动测速（仅手动刷新）；点刷新按钮只刷新当前节点组
+                按此测速地址与间隔测速，自动选择延迟最低（最快）的节点；测速间隔填 0 表示关闭自动测速（仅手动刷新）；点刷新按钮只刷新当前节点组
               </span>
               <Button class="btn btn-sm" label="取消" :disabled="fbSaving" @click="fbEditOpen = false" />
               <Button
@@ -1076,14 +1051,11 @@ async function applyAfterChange(reason: string): Promise<void> {
               </div>
               <div class="group-member-name">{{ memberName(m) }}</div>
               <div
-                v-if="g.tag === FALLBACK_GROUP && isProxyNodeTag(m)"
-                class="group-member-speed"
-                :class="speedClass(m)"
+                v-if="memberHasDelay(m)"
+                class="group-member-delay"
+                :class="memberDelayClass(g, m)"
               >
-                ↓ {{ speedLabel(m) }}
-              </div>
-              <div v-if="memberHasDelay(m)" class="group-member-delay" :class="delayClass(m)">
-                {{ delayLabel(m) }}
+                {{ memberDelayLabel(g, m) }}
               </div>
             </div>
             <span v-if="!g.members.length" class="group-empty-hint">暂无成员，把节点拖到这里</span>

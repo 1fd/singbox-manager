@@ -223,21 +223,6 @@ export interface ExitProbeResult {
   errors: { tag: string; error: string }[]
 }
 
-/** One node's download-speed measurement (bytes/s + time to first byte). */
-export interface SpeedInfo {
-  bytes_per_sec: number
-  bytes: number
-  latency_ms: number
-  total_ms: number
-}
-
-export interface SpeedProbeResult {
-  probed: number
-  failed: number
-  results: { tag: string; speed: SpeedInfo }[]
-  errors: { tag: string; error: string }[]
-}
-
 export interface NatInfo {
   type: string
   label: string
@@ -320,9 +305,6 @@ export const runtimeApi = {
   /** Empty `tags` probes every enabled node with a real outbound. */
   exitProbe: (tags: string[] = []) =>
     api.post<ExitProbeResult>('/api/v1/runtime/exit/probe', { tags }),
-  /** Download-speed probe through each node (empty `url` = Fallback default). */
-  speed: (tags: string[], url = '', timeoutMs = 0) =>
-    api.post<SpeedProbeResult>('/api/v1/runtime/speed', { tags, url, timeout_ms: timeoutMs }),
   /** Host + network telemetry for the overview dashboard. */
   network: () => api.get<NetworkInfo>('/api/v1/network'),
   /** Run a fresh STUN NAT probe. */
