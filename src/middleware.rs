@@ -51,7 +51,17 @@ pub async fn request_context(
         // Geo databases are a few MB and may crawl through a mirror; the
         // handler bounds each curl attempt itself, so don't cut it at 60s.
         let geo_download = path == "/api/v1/geo/install";
-        let timeout_secs = if geo_download { 900 } else { state.cfg.request_timeout_secs };
+        // Refreshing every rule-set downloads the managed Geo assets and each
+        // enabled custom rule-set through the mirror chain before applying the
+        // config. On a slow network that takes far longer than a normal API
+        // call, and cutting it mid-way leaves some files updated while the
+        // metadata/apply step never runs — give it the same budget as above.
+        let ruleset_refresh = path == "/api/v1/rulesets/refresh";
+        let timeout_secs = if geo_download || ruleset_refresh {
+            900
+        } else {
+            state.cfg.request_timeout_secs
+        };
         let fut = next.run(req);
         let mut resp = if streaming || timeout_secs == 0 {
             fut.await

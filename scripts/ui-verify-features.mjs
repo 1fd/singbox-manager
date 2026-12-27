@@ -310,7 +310,7 @@ try {
   check('广告拦截规则动作 reject', adsRule?.action === 'reject' && adsRule?.rule_set?.includes('geosite-category-ads-all'), JSON.stringify(adsRule))
   const cnRules = rules.filter((r) => r.outbound === 'direct' && JSON.stringify(r).includes('geosite-cn'))
   check('规则模式写入 geosite-cn/geoip-cn 直连', cnRules.length >= 1 && rules.some((r) => r.outbound === 'direct' && JSON.stringify(r).includes('geoip-cn')), JSON.stringify(cnRules[0] ?? {}).slice(0, 160))
-  check('默认出口为 proxy 组', cfg.route?.final === 'proxy', String(cfg.route?.final))
+  check('默认出口为直连（direct）', cfg.route?.final === 'direct', String(cfg.route?.final))
   const ruleSetTags = (cfg.route?.rule_set ?? []).map((r) => r.tag)
   check('编译结果包含所需规则集定义', ['geosite-cn', 'geoip-cn', 'geosite-category-ads-all'].every((t) => ruleSetTags.includes(t)), ruleSetTags.join(','))
   check('编译结果包含导入的节点出口', ['Manual-Edit', 'Sub-A', 'Sub-B', 'Sub-C'].every((t) => (cfg.outbounds ?? []).some((o) => o.tag === t)), (cfg.outbounds ?? []).map((o) => o.tag).join(','))

@@ -27,6 +27,7 @@ import { RULE_REFERENCE, type RefSection } from '@/data/rulesReference'
 import {
   BUILTIN_RULESETS,
   CUSTOM_RULE_KINDS,
+  DEFAULT_RULESET_PRESETS,
   DNS_DEFAULT_SERVER,
   DNS_FOREIGN_DEFAULT,
   GROUP_META,
@@ -52,6 +53,7 @@ import {
   type CustomRuleKind,
   type RouteMode,
   type RuleProfile,
+  type RuleSetPreset,
 } from '@/api/simple'
 import type { PolicyConfig } from '@/api/types'
 
@@ -440,6 +442,46 @@ async function removeRuleSet(item: CustomRuleSet): Promise<void> {
   }
 }
 
+/* --------------------------- default preset sets -------------------------- */
+function presetAdded(tag: string): boolean {
+  return (ruleSets.value?.items ?? []).some((x) => x.tag.toLowerCase() === tag.toLowerCase())
+}
+
+/** Add one of the built-in Loyalsoldier Surge presets, then download/convert
+ *  every enabled rule-set so it is immediately selectable in custom rules. */
+async function addPresetRuleSet(preset: RuleSetPreset): Promise<void> {
+  if (rsSaving.value || rulesetBusy.value) return
+  rsNote.value = ''
+  rsFormError.value = ''
+  const current = (ruleSets.value?.items ?? []).map(toRuleSetInput)
+  if (current.some((x) => x.tag.toLowerCase() === preset.tag.toLowerCase())) {
+    rsNote.value = `规则集 ${preset.tag} 已存在`
+    return
+  }
+  const max = ruleSets.value?.max ?? 24
+  if (current.length >= max) {
+    rsFormError.value = `最多只能添加 ${max} 个自定义规则集`
+    return
+  }
+  const next: RuleSetInput[] = [
+    ...current,
+    {
+      id: '',
+      tag: preset.tag,
+      name: preset.name,
+      url: preset.url,
+      format: preset.format,
+      enabled: true,
+    },
+  ]
+  if (await persistRuleSets(next)) {
+    if (!rsFormError.value) {
+      rsNote.value = `已添加默认规则集 ${preset.tag}，正在在线下载并转换…`
+      await updateAllRuleSets()
+    }
+  }
+}
+
 /* ------------------------------ rule reference ---------------------------- */
 const refOpen = ref(false)
 const refTab = ref(RULE_REFERENCE[0].key)
@@ -461,7 +503,13 @@ function closeRef(): void {
 
 function setMode(mode: RouteMode): void {
   if (!profile.value) return
-  profile.value = { ...profile.value, mode }
+  const prev = profile.value.mode
+  let finalOutbound = profile.value.finalOutbound
+  // Rule mode defaults to direct (DIRECT) for unmatched traffic; switching to
+  // global proxy starts from the proxy group instead of a direct fallback.
+  if (mode === 'rule' && prev !== 'rule') finalOutbound = 'direct'
+  else if (mode === 'global' && prev !== 'global' && finalOutbound === 'direct') finalOutbound = PROXY_GROUP
+  profile.value = { ...profile.value, mode, finalOutbound }
 }
 
 function setAds(v: boolean): void {
@@ -1173,7 +1221,7 @@ async function checkDnsUpstream(): Promise<void> {
                     <span class="rule-card-name">默认出站</span>
                     <span class="rule-code mono">final</span>
                   </div>
-                  <div class="rule-card-desc">未命中以上规则时的兜底出口；默认走 proxy 节点组</div>
+                  <div class="rule-card-desc">未命中以上规则时的兜底出口；默认直连（DIRECT），可选节点或节点组</div>
                 </div>
                 <div class="rule-card-target">
                   <span class="rule-target-k">出口</span>
@@ -1432,6 +1480,33 @@ async function checkDnsUpstream(): Promise<void> {
             <span class="field-hint rs-dir">
               下载到 Geo 目录 <span class="mono">{{ ruleSets?.dir || '—' }}</span>，启用且已下载后以 <span class="mono">local</span> 规则集注入配置
             </span>
+          </div>
+
+          <div class="rs-presets">
+            <div class="rs-presets-head">
+              <span class="rs-presets-title">默认规则集</span>
+              <span class="field-hint">Loyalsoldier Surge 规则集已默认添加，删除后可一键补回；首次使用请点击「立即在线更新」下载并转换，之后可在自定义规则里按标签引用</span>
+            </div>
+            <div class="ruleset-grid">
+              <div v-for="p in DEFAULT_RULESET_PRESETS" :key="p.tag" class="ruleset-tile rs-preset-tile">
+                <div class="ruleset-tile-head">
+                  <span class="ruleset-name">{{ p.name }}</span>
+                  <span class="badge" :class="presetAdded(p.tag) ? 'ok' : 'info'">
+                    {{ presetAdded(p.tag) ? '已添加' : '未添加' }}
+                  </span>
+                </div>
+                <div class="ruleset-tile-meta">
+                  <span class="mono">{{ p.tag }}</span>
+                </div>
+                <div class="ruleset-tile-desc">{{ p.desc }}</div>
+                <Button
+                  class="btn btn-sm"
+                  :label="presetAdded(p.tag) ? '已添加' : '添加'"
+                  :disabled="presetAdded(p.tag) || rsSaving || rulesetBusy"
+                  @click="addPresetRuleSet(p)"
+                />
+              </div>
+            </div>
           </div>
 
           <div class="rs-form-card" :class="{ 'is-editing': !!editingId }">

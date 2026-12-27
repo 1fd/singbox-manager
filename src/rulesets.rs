@@ -32,6 +32,33 @@ pub const BUILTIN_RULESETS: &[(&str, &str)] = &[
     ("geosite", "category-ads-all"),
 ];
 
+/// Default preset rule-sets (Loyalsoldier Surge rule-sets). Seeded once into
+/// `data/rulesets.json` so they show up ready to reference from custom rules;
+/// the UI offers the same list (`DEFAULT_RULESET_PRESETS` in
+/// `client/src/api/simple.ts`) so a deleted preset can be added back.
+pub const DEFAULT_RULESET_PRESETS: &[(&str, &str, &str)] = &[
+    (
+        "loyalsoldier-proxy",
+        "代理域名列表（proxy）",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/proxy.txt",
+    ),
+    (
+        "loyalsoldier-icloud",
+        "iCloud 域名列表（icloud）",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/icloud.txt",
+    ),
+    (
+        "loyalsoldier-gfw",
+        "GFWList 域名列表（gfw）",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/gfw.txt",
+    ),
+    (
+        "loyalsoldier-telegram",
+        "Telegram 列表（telegramcidr）",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/telegramcidr.txt",
+    ),
+];
+
 fn default_format() -> String {
     "binary".into()
 }
@@ -91,6 +118,10 @@ struct Persisted {
     /// persisted so the scheduler keeps its cadence across panel restarts.
     #[serde(default)]
     last_run: Option<String>,
+    /// True once the default presets were seeded into `items`, so deleting a
+    /// preset later does not make it reappear on the next start.
+    #[serde(default)]
+    presets_seeded: bool,
 }
 
 /// Result of one refresh pass (manual or scheduled).
@@ -137,13 +168,40 @@ impl Store {
             i.name = clean_name(&i.name, &i.tag);
             i.format = normalize_format(&i.format, &i.url);
         }
-        Arc::new(Self {
+        // Seed the default presets once (fresh install or first start after an
+        // upgrade). The flag is persisted so removing one later sticks.
+        let seeded_now = !persisted.presets_seeded;
+        if seeded_now {
+            for (tag, name, url) in DEFAULT_RULESET_PRESETS {
+                if items.iter().any(|i| i.tag.eq_ignore_ascii_case(tag)) {
+                    continue;
+                }
+                items.push(CustomRuleSet {
+                    id: format!("rs_{}", ids::short(10)),
+                    tag: (*tag).to_string(),
+                    name: clean_name(name, tag),
+                    url: (*url).to_string(),
+                    format: normalize_format("surge", url),
+                    enabled: true,
+                    updated_at: String::new(),
+                    checked_at: String::new(),
+                    fetched_via: String::new(),
+                    last_error: String::new(),
+                });
+            }
+        }
+        let store = Arc::new(Self {
             path,
             dir,
             inner: RwLock::new(items),
             refresh_lock: tokio::sync::Mutex::new(()),
             last_run: RwLock::new(last_run),
-        })
+        });
+        if seeded_now {
+            let items = store.list();
+            let _ = store.persist(&items);
+        }
+        store
     }
 
     pub fn list(&self) -> Vec<CustomRuleSet> {
@@ -191,6 +249,7 @@ impl Store {
         let body = serde_json::to_string_pretty(&Persisted {
             items: items.to_vec(),
             last_run: self.last_run(),
+            presets_seeded: true,
         })
         .map_err(|e| format!("无法序列化规则集：{e}"))?;
         crate::platform::atomic_write(&self.path, &format!("{body}\n"))

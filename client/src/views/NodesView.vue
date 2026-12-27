@@ -3,7 +3,7 @@
  * 节点：三种添加方式（订阅链接 / 粘贴分享链接 / 手动填写）+ 节点列表。
  * 选中某个节点点「使用」即可切换当前出口，改动会自动保存并应用。
  */
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'
 import Textarea from 'primevue/textarea'
@@ -14,6 +14,7 @@ import { runtimeApi } from '@/api/runtime'
 import { useToast } from '@/composables/useToast'
 import {
   FALLBACK_GROUP,
+  FALLBACK_INTERVAL,
   FALLBACK_TEST_URL,
   GROUP_META,
   PROXY_GROUP,
@@ -33,6 +34,7 @@ import {
   removeSubscription,
   saveAndApply,
   setCurrentNodeInPolicy,
+  updateFallbackSettingsInPolicy,
   updateNodeInPolicy,
   validateManualForm,
   type ManualForm,
@@ -60,6 +62,11 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false
     loaded.value = true
+    if (nodesAlive && !fallbackBootstrapped && policy.value) {
+      fallbackBootstrapped = true
+      armFallbackTimer()
+      void refreshFallbackDelays(false)
+    }
   }
 }
 
@@ -106,16 +113,35 @@ function memberName(tag: string): string {
   return tag
 }
 
-function memberSub(tag: string): string {
-  if (tag === 'direct') return 'DIRECT'
-  if (GROUP_META[tag]) return `节点组 · ${tag}`
-  const n = nodeByTag.value.get(tag)
-  return n ? `${n.server}:${n.server_port}` : tag
+/** Country flag emoji from the node's last probed exit geolocation. */
+function memberFlag(tag: string): string {
+  const code = nodeByTag.value.get(tag)?.exit?.country_code
+  if (!code || !/^[A-Za-z]{2}$/.test(code)) return ''
+  return String.fromCodePoint(
+    ...[...code.toUpperCase()].map((c) => 0x1f1e6 + c.charCodeAt(0) - 65),
+  )
+}
+
+function memberCountry(tag: string): string {
+  const exit = nodeByTag.value.get(tag)?.exit
+  if (!exit) return ''
+  return [exit.country, exit.city, exit.isp].filter(Boolean).join(' · ')
+}
+
+/** True for real proxy nodes (excludes built-in direct/block and group tags). */
+function isProxyNodeTag(tag: string): boolean {
+  if (tag === 'direct' || tag === 'block' || GROUP_META[tag]) return false
+  return nodeByTag.value.has(tag)
+}
+
+/** Whether a group member can carry a latency reading (nodes + auto group). */
+function memberHasDelay(tag: string): boolean {
+  return isProxyNodeTag(tag) || tag === FALLBACK_GROUP
 }
 
 function groupDesc(g: GroupItem): string {
   if (g.tag === FALLBACK_GROUP) {
-    return `自动选择延迟最低的节点 · 测试地址 ${g.url || FALLBACK_TEST_URL}`
+    return `自动选择延迟最低的节点 · 测速地址 ${g.url || FALLBACK_TEST_URL} · 内核间隔 ${g.interval || FALLBACK_INTERVAL}`
   }
   return `${GROUP_META[g.tag]?.desc ?? ''} · 当前出口：${memberLabel(g.default || 'direct')}`
 }
@@ -452,14 +478,14 @@ async function submitEdit(): Promise<void> {
 /* ------------------------------ node actions ----------------------------- */
 const delays = ref<Record<string, number | null | 'testing'>>({})
 
-async function testDelay(tag: string): Promise<void> {
+async function testDelay(tag: string, url = '', silent = false): Promise<void> {
   delays.value = { ...delays.value, [tag]: 'testing' }
   try {
-    const res = await runtimeApi.delay(tag)
+    const res = await runtimeApi.delay(tag, url || undefined)
     delays.value = { ...delays.value, [tag]: res.delay }
   } catch (e) {
     delays.value = { ...delays.value, [tag]: null }
-    toast.error(`测速失败：${getErrorMessage(e)}`)
+    if (!silent) toast.error(`测速失败：${getErrorMessage(e)}`)
   }
 }
 
@@ -469,6 +495,214 @@ function delayLabel(tag: string): string {
   if (v === undefined) return '未测速'
   if (v === null) return '超时'
   return `${v} ms`
+}
+
+function delayClass(tag: string): string {
+  const v = delays.value[tag]
+  if (v === 'testing') return 'is-testing'
+  if (v === undefined) return 'is-idle'
+  if (v === null) return 'is-bad'
+  if (v < 150) return 'is-fast'
+  if (v < 400) return 'is-ok'
+  return 'is-slow'
+}
+
+function fallbackTestUrl(): string {
+  const g = policy.value?.groups.find((x) => x.tag === FALLBACK_GROUP)
+  return g?.url?.trim() || FALLBACK_TEST_URL
+}
+
+/** Fallback latency refresh follows the overview page's latency interval
+ *  (`localStorage['sb.latency.interval']`), or can be refreshed manually. */
+const LATENCY_INTERVAL_KEY = 'sb.latency.interval'
+const LATENCY_DEFAULT_INTERVAL = 5
+const LATENCY_INTERVALS = [5, 10, 30, 0]
+const latencyInterval = ref(LATENCY_DEFAULT_INTERVAL)
+const fallbackTesting = ref(false)
+let latencyTimer: number | undefined
+let nodesAlive = false
+let fallbackBootstrapped = false
+
+const latencyIntervalLabel = computed(() =>
+  latencyInterval.value > 0 ? `${latencyInterval.value} 秒` : '已关闭',
+)
+
+function readLatencyInterval(): number {
+  try {
+    const raw = window.localStorage.getItem(LATENCY_INTERVAL_KEY)
+    if (raw !== null && raw !== '') {
+      const value = Number(raw)
+      if (LATENCY_INTERVALS.includes(value)) return value
+    }
+  } catch {
+    /* storage unavailable */
+  }
+  return LATENCY_DEFAULT_INTERVAL
+}
+
+function clearFallbackTimer(): void {
+  if (latencyTimer !== undefined) {
+    window.clearTimeout(latencyTimer)
+    latencyTimer = undefined
+  }
+}
+
+function scheduleFallbackTimer(): void {
+  clearFallbackTimer()
+  if (!nodesAlive || latencyInterval.value <= 0) return
+  latencyTimer = window.setTimeout(() => {
+    latencyTimer = undefined
+    if (!nodesAlive || latencyInterval.value <= 0) return
+    if (document.visibilityState !== 'visible') {
+      scheduleFallbackTimer()
+      return
+    }
+    void refreshFallbackDelays(false)
+  }, latencyInterval.value * 1000)
+}
+
+function armFallbackTimer(): void {
+  clearFallbackTimer()
+  if (!nodesAlive || latencyInterval.value <= 0) return
+  scheduleFallbackTimer()
+}
+
+async function refreshFallbackDelays(manual = false): Promise<void> {
+  if (!policy.value || fallbackTesting.value) return
+  const g = policy.value.groups.find((x) => x.tag === FALLBACK_GROUP)
+  if (!g) return
+  const tags = g.members.filter((m) => isProxyNodeTag(m))
+  if (!tags.length) {
+    if (nodesAlive && latencyInterval.value > 0) scheduleFallbackTimer()
+    return
+  }
+  clearFallbackTimer()
+  fallbackTesting.value = true
+  try {
+    const url = g.url || FALLBACK_TEST_URL
+    await Promise.all([
+      ...tags.map((tag) => testDelay(tag, url, true)),
+      // Also measure the auto group itself so its card in the proxy group
+      // shows the current lowest latency instead of staying "未测速".
+      testDelay(FALLBACK_GROUP, url, true),
+    ])
+  } finally {
+    fallbackTesting.value = false
+    if (nodesAlive && latencyInterval.value > 0) scheduleFallbackTimer()
+    if (manual) {
+      const failed = tags.filter((tag) => delays.value[tag] === null).length
+      if (failed === tags.length) toast.error('Fallback 节点测速全部失败')
+      else if (failed > 0) toast.warn(`Fallback 延迟已刷新，${failed} 个节点超时`)
+      else toast.success('Fallback 延迟已刷新')
+    }
+  }
+}
+
+function applyLatencyInterval(value: number): void {
+  latencyInterval.value = value
+  clearFallbackTimer()
+  if (value <= 0 || !nodesAlive) return
+  if (!fallbackTesting.value) void refreshFallbackDelays(false)
+  else scheduleFallbackTimer()
+}
+
+function onLatencyStorage(ev: StorageEvent): void {
+  if (ev.key !== LATENCY_INTERVAL_KEY) return
+  const raw = ev.newValue
+  const value = raw !== null && raw !== '' ? Number(raw) : LATENCY_DEFAULT_INTERVAL
+  applyLatencyInterval(LATENCY_INTERVALS.includes(value) ? value : LATENCY_DEFAULT_INTERVAL)
+}
+
+function onLatencyIntervalEvent(ev: Event): void {
+  const value = Number((ev as CustomEvent<number>).detail)
+  if (LATENCY_INTERVALS.includes(value)) applyLatencyInterval(value)
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'visible' && latencyInterval.value > 0 && !fallbackTesting.value) {
+    armFallbackTimer()
+  }
+}
+
+onMounted(() => {
+  latencyInterval.value = readLatencyInterval()
+  nodesAlive = true
+  window.addEventListener('storage', onLatencyStorage)
+  window.addEventListener('sb:latency-interval', onLatencyIntervalEvent)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+
+onBeforeUnmount(() => {
+  nodesAlive = false
+  clearFallbackTimer()
+  window.removeEventListener('storage', onLatencyStorage)
+  window.removeEventListener('sb:latency-interval', onLatencyIntervalEvent)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
+
+/** Clicking a member card selects it as the current node and refreshes its
+ *  latency in the same gesture. */
+async function onMemberClick(g: GroupItem, m: string): Promise<void> {
+  if (!policy.value || acting.value) return
+  const isNode = isProxyNodeTag(m)
+  const isAutoGroup = m === FALLBACK_GROUP
+  if (g.tag === PROXY_GROUP || g.tag === FALLBACK_GROUP) {
+    if (m !== currentTag.value) await setCurrent(m)
+  }
+  if (isNode || isAutoGroup) void testDelay(m, fallbackTestUrl(), true)
+}
+
+/* --------------------------- Fallback test settings ---------------------- */
+const fbEditOpen = ref(false)
+const fbForm = reactive({ url: FALLBACK_TEST_URL, interval: FALLBACK_INTERVAL })
+const fbError = ref('')
+const fbSaving = ref(false)
+
+function openFallbackSettings(g: GroupItem): void {
+  if (fbEditOpen.value) {
+    fbEditOpen.value = false
+    return
+  }
+  fbForm.url = g.url || FALLBACK_TEST_URL
+  fbForm.interval = g.interval || FALLBACK_INTERVAL
+  fbError.value = ''
+  fbEditOpen.value = true
+}
+
+/** Go duration syntax used by sing-box: 3m, 1m30s, 300s, 1h ... */
+function validDuration(v: string): boolean {
+  return /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/.test(v.trim())
+}
+
+async function saveFallbackSettings(): Promise<void> {
+  if (!policy.value || fbSaving.value) return
+  const url = fbForm.url.trim()
+  const interval = fbForm.interval.trim()
+  if (!/^https?:\/\/\S+$/.test(url)) {
+    fbError.value = '测速地址必须以 http:// 或 https:// 开头，且不能包含空格'
+    return
+  }
+  if (!validDuration(interval)) {
+    fbError.value = '测速间隔格式应类似 3m、5m、1m30s、300s'
+    return
+  }
+  fbSaving.value = true
+  fbError.value = ''
+  try {
+    const next = updateFallbackSettingsInPolicy(policy.value, url, interval)
+    const { policy: saved, outcome } = await saveAndApply(next, '修改 Fallback 测速设置')
+    policy.value = saved
+    fbEditOpen.value = false
+    if (outcome.ok) toast.success('Fallback 测速设置已保存并应用')
+    else toast.error(`已保存，但应用失败：${outcome.message}`)
+    await load()
+    void refreshFallbackDelays(true)
+  } catch (e) {
+    fbError.value = getErrorMessage(e)
+    toast.error(`保存失败：${fbError.value}`)
+  } finally {
+    fbSaving.value = false
+  }
 }
 
 async function setCurrent(tag: string): Promise<void> {
@@ -522,7 +756,7 @@ async function applyAfterChange(reason: string): Promise<void> {
     <div class="page-head">
       <div>
         <h1>节点</h1>
-        <div class="sub">在列表里点「使用」切换当前节点，或把节点拖进上方节点组；需要新节点时在下方添加</div>
+        <div class="sub">点击节点组卡片即可设为当前节点并刷新延迟；也可把节点拖进上方节点组；需要新节点时在下方添加</div>
       </div>
       <span class="spacer"></span>
       <div class="page-meta">
@@ -565,33 +799,111 @@ async function applyAfterChange(reason: string): Promise<void> {
             <span class="node-group-name">{{ groupLabel(g.tag) }}</span>
             <span class="node-group-tag mono">{{ g.tag }}</span>
             <span class="spacer"></span>
+            <template v-if="g.tag === FALLBACK_GROUP">
+              <span
+                class="group-interval-hint"
+                :title="latencyInterval > 0 ? `延迟跟随首页刷新设置：每 ${latencyIntervalLabel} 自动刷新` : '自动刷新已关闭，可点击刷新按钮手动测速'"
+              >
+                延迟每 {{ latencyIntervalLabel }} 刷新
+              </span>
+              <button
+                type="button"
+                class="group-icon-btn"
+                :class="{ 'is-busy': fallbackTesting }"
+                :disabled="fallbackTesting"
+                title="立即刷新 Fallback 节点延迟"
+                aria-label="刷新 Fallback 节点延迟"
+                @click="refreshFallbackDelays(true)"
+              >
+                <Icon name="refresh" :size="13" />
+              </button>
+              <button
+                type="button"
+                class="group-icon-btn"
+                :class="{ 'is-on': fbEditOpen }"
+                title="设置测速地址与间隔"
+                aria-label="设置 Fallback 测速地址"
+                :aria-expanded="fbEditOpen"
+                @click="openFallbackSettings(g)"
+              >
+                <Icon name="settings" :size="13" />
+              </button>
+            </template>
             <span class="node-group-count">{{ g.members.length }} 个成员</span>
           </div>
           <div class="node-group-desc">{{ groupDesc(g) }}</div>
+          <div v-if="g.tag === FALLBACK_GROUP && fbEditOpen" class="fallback-settings" @click.stop>
+            <div class="fallback-settings-grid">
+              <div class="field">
+                <label class="field-label" for="fallback-test-url">测速地址</label>
+                <InputText
+                  id="fallback-test-url"
+                  v-model="fbForm.url"
+                  placeholder="http://cp.cloudflare.com/generate_204"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </div>
+              <div class="field">
+                <label class="field-label" for="fallback-interval">内核测速间隔</label>
+                <InputText
+                  id="fallback-interval"
+                  v-model="fbForm.interval"
+                  placeholder="3m"
+                  spellcheck="false"
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+            <div class="fallback-settings-foot">
+              <span class="field-hint">
+                页面延迟每 {{ latencyIntervalLabel }} 自动刷新（跟随首页设置），也可点刷新按钮；内核按此地址与间隔自动选择最快节点
+              </span>
+              <Button class="btn btn-sm" label="取消" :disabled="fbSaving" @click="fbEditOpen = false" />
+              <Button
+                class="btn btn-sm btn-primary"
+                label="保存并应用"
+                :loading="fbSaving"
+                :disabled="fbSaving"
+                @click="saveFallbackSettings"
+              />
+            </div>
+            <div v-if="fbError" class="field-error" role="alert">{{ fbError }}</div>
+          </div>
           <div class="group-member-grid">
             <div
               v-for="m in g.members"
               :key="m"
               class="group-member-card"
-              :class="{ 'is-group': !!GROUP_META[m] || m === 'direct', 'is-current': g.tag === PROXY_GROUP && m === g.default }"
-              :title="memberLabel(m)"
+              :class="{ 'is-group': !!GROUP_META[m] || m === 'direct', 'is-current': m === currentTag }"
+              role="button"
+              tabindex="0"
+              :aria-label="`${memberLabel(m)}${memberHasDelay(m) ? ' · ' + delayLabel(m) : ''}`"
+              :aria-pressed="m === currentTag"
+              :title="memberCountry(m) ? `${memberLabel(m)} · ${memberCountry(m)}` : memberLabel(m)"
+              @click="onMemberClick(g, m)"
+              @keydown.enter.prevent="onMemberClick(g, m)"
+              @keydown.space.prevent="onMemberClick(g, m)"
             >
               <div class="group-member-top">
                 <span class="group-member-badge">{{ memberBadge(m) }}</span>
-                <span v-if="g.tag === PROXY_GROUP && m === g.default" class="group-member-cur">当前</span>
+                <span v-if="memberFlag(m)" class="group-member-flag" aria-hidden="true">{{ memberFlag(m) }}</span>
+                <span v-if="m === currentTag" class="group-member-cur">当前</span>
                 <button
                   v-if="canRemoveMember(g, m)"
                   type="button"
                   class="group-member-x"
                   :aria-label="`从节点组 ${g.tag} 移除 ${m}`"
                   :disabled="!!acting"
-                  @click="removeFromGroup(g.tag, m)"
+                  @click.stop="removeFromGroup(g.tag, m)"
                 >
                   ×
                 </button>
               </div>
               <div class="group-member-name">{{ memberName(m) }}</div>
-              <div class="group-member-sub">{{ memberSub(m) }}</div>
+              <div v-if="memberHasDelay(m)" class="group-member-delay" :class="delayClass(m)">
+                {{ delayLabel(m) }}
+              </div>
             </div>
             <span v-if="!g.members.length" class="group-empty-hint">暂无成员，把节点拖到这里</span>
           </div>

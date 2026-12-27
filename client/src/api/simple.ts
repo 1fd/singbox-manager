@@ -39,6 +39,48 @@ export const PROXY_GROUP = 'proxy'
 export const FALLBACK_GROUP = 'Fallback'
 export const FALLBACK_TEST_URL = 'http://cp.cloudflare.com/generate_204'
 export const FALLBACK_INTERVAL = '3m'
+
+/** Built-in preset rule-sets (Loyalsoldier Surge rules). Seeded once on the
+ *  backend (`DEFAULT_RULESET_PRESETS` in `src/rulesets.rs`) and offered here so
+ *  a deleted preset can be added back with one click. */
+export interface RuleSetPreset {
+  tag: string
+  name: string
+  url: string
+  format: string
+  desc: string
+}
+
+export const DEFAULT_RULESET_PRESETS: RuleSetPreset[] = [
+  {
+    tag: 'loyalsoldier-proxy',
+    name: '代理域名列表（proxy）',
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/proxy.txt',
+    format: 'surge',
+    desc: '常用代理域名列表，可在自定义规则里引用后指定节点或节点组',
+  },
+  {
+    tag: 'loyalsoldier-icloud',
+    name: 'iCloud 域名列表（icloud）',
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/icloud.txt',
+    format: 'surge',
+    desc: 'iCloud 相关域名列表',
+  },
+  {
+    tag: 'loyalsoldier-gfw',
+    name: 'GFWList 域名列表（gfw）',
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/gfw.txt',
+    format: 'surge',
+    desc: 'GFWList 域名列表',
+  },
+  {
+    tag: 'loyalsoldier-telegram',
+    name: 'Telegram 列表（telegramcidr）',
+    url: 'https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/telegramcidr.txt',
+    format: 'surge',
+    desc: 'Telegram IP 段列表（IP-CIDR）',
+  },
+]
 const MAX_TAG_LEN = 63
 
 /** Human labels for the built-in node groups (tag → label/description). */
@@ -132,7 +174,7 @@ export const MODE_META: Record<
 > = {
   rule: {
     label: '规则模式',
-    desc: '按规则分流：大陆域名/IP 直连、广告拦截，其余走默认出站（每条规则都可指定节点或节点组）',
+    desc: '按规则分流：大陆域名/IP 直连、广告拦截，其余走默认出站（默认直连 DIRECT；每条规则都可指定节点或节点组）',
     ruleSummary: '按规则分流',
   },
   global: {
@@ -868,7 +910,9 @@ export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
   if (mode === 'global') {
     finalOutbound = pick(proxyish ? catchAllTarget : policy.settings?.default_outbound, PROXY_GROUP)
   } else if (mode === 'rule') {
-    finalOutbound = pick(policy.settings?.default_outbound, PROXY_GROUP)
+    // Unmatched traffic defaults to direct in rule mode; the user can still
+    // pick a node/group as the fallback outbound.
+    finalOutbound = pick(policy.settings?.default_outbound, 'direct')
   }
 
   const custom: CustomRule[] = []
@@ -1047,7 +1091,9 @@ export function buildPolicyForProfile(policy: PolicyConfig, profile: RuleProfile
       ? 'direct'
       : valid.has(profile.finalOutbound)
         ? profile.finalOutbound
-        : PROXY_GROUP
+        : profile.mode === 'global'
+          ? PROXY_GROUP
+          : 'direct'
   next.rules = buildRules({ ...profile, finalOutbound: finalOut }, policy.rules ?? [], valid)
   next.settings.default_outbound = finalOut
   next.dns.strategy = profile.ipv6 ? 'prefer_ipv6' : 'prefer_ipv4'
@@ -1210,6 +1256,17 @@ export function addNodeToGroupInPolicy(policy: PolicyConfig, groupTag: string, n
   const g = next.groups.find((x) => x.tag === groupTag)
   if (g && !g.members.includes(nodeTag)) g.members.push(nodeTag)
   return normalizePolicy(next)
+}
+
+/** Update the urltest test URL / interval of the Fallback group. */
+export function updateFallbackSettingsInPolicy(policy: PolicyConfig, url: string, interval: string): PolicyConfig {
+  const next = normalizePolicy(policy)
+  const g = next.groups.find((x) => x.tag === FALLBACK_GROUP)
+  if (g) {
+    g.url = url.trim() || FALLBACK_TEST_URL
+    g.interval = interval.trim() || FALLBACK_INTERVAL
+  }
+  return next
 }
 
 /** Remove a node from a node group; the proxy selector's current choice falls

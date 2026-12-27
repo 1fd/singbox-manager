@@ -64,14 +64,15 @@ export const RULE_REFERENCE: RefSection[] = [
     intro:
       '面板首次启动后的默认策略与默认样式。下面每一项都可以在「规则与设置」或「系统设置」中修改，修改后点击「保存并应用」生效。',
     defaults: [
-      { label: '分流模式', value: '规则模式', badge: '默认', tone: 'default', hint: '大陆域名 / IP 直连、广告拦截，其余走默认出站（默认 proxy 节点组）；每条规则都可改走指定节点或节点组' },
+      { label: '分流模式', value: '规则模式', badge: '默认', tone: 'default', hint: '大陆域名 / IP 直连、广告拦截，其余走默认出站（默认直连 DIRECT）；每条规则都可改走指定节点或节点组' },
       { label: '节点组', value: '全球加速（proxy）+ 自动选择（Fallback）', badge: '默认', tone: 'default', hint: 'proxy 为手动选择组；Fallback 用 http://cp.cloudflare.com/generate_204 延迟自动选最快节点；节点可拖入节点组' },
       { label: '局域网 / 私有地址', value: '直连（DIRECT）', badge: '开启', tone: 'on', hint: 'ip_is_private → direct，可在内置规则里改走指定节点或节点组' },
       { label: '广告拦截', value: '拦截（REJECT）', badge: '开启', tone: 'on', hint: 'geosite-category-ads-all → reject（block），可改走指定节点或节点组' },
       { label: 'IPv6 解析', value: '关闭（IPv4 优先）', badge: '关闭', tone: 'off', hint: 'dns.strategy = prefer_ipv4，避免 IPv4-only 主机拨 AAAA 失败' },
       { label: '流量嗅探', value: '开启', badge: '开启', tone: 'on', hint: '自动插入 action: sniff 规则识别域名' },
       { label: '自定义规则', value: '无', badge: '默认', tone: 'default', hint: '自定义规则排在内置规则之前，命中即停' },
-      { label: '自定义规则集', value: '无', badge: '默认', tone: 'default', hint: '最多 24 个，下载到 Geo 目录后以 local 规则集注入' },
+      { label: '默认规则集', value: 'Loyalsoldier 4 个（proxy / icloud / gfw / telegramcidr）', badge: '默认', tone: 'default', hint: '默认添加到「规则集与在线更新」，删除后可一键补回；首次使用需在线下载并自动转换为 sing-box 规则集' },
+      { label: '自定义规则集', value: '最多 24 个', badge: '默认', tone: 'default', hint: '下载到 Geo 目录后以 local 规则集注入' },
       { label: '在线更新', value: '仅手动', badge: '手动', tone: 'default', hint: '定时更新默认关闭，可设为每 6 / 12 / 24 / 72 / 168 小时' },
       { label: '代理入站', value: 'mixed 127.0.0.1:7890', badge: '默认', tone: 'default', hint: '可在「系统设置 → 基础设置」修改监听地址与端口' },
       { label: '透明代理', value: '关闭', badge: '关闭', tone: 'off', hint: 'TUN / TPROXY / 重定向在「系统设置」按需开启' },
@@ -90,6 +91,16 @@ export const RULE_REFERENCE: RefSection[] = [
         ],
       },
       {
+        title: '默认预设规则集（Loyalsoldier Surge 规则集，下载后自动转换）',
+        desc: '首次启动自动添加到自定义规则集列表并启用；在线更新时下载原始 .txt 并转换为 sing-box 源规则集（.json），删除后可在「默认规则集」里一键补回。',
+        rows: [
+          { name: 'loyalsoldier-proxy', field: 'proxy.txt', value: '代理域名列表', desc: 'Loyalsoldier 代理域名列表（DOMAIN / DOMAIN-SUFFIX 等），可在自定义规则里按「规则集标签」引用并指定出口。' },
+          { name: 'loyalsoldier-icloud', field: 'icloud.txt', value: 'iCloud 域名列表', desc: 'iCloud 相关域名列表。' },
+          { name: 'loyalsoldier-gfw', field: 'gfw.txt', value: 'GFWList 域名列表', desc: 'GFWList 域名列表。' },
+          { name: 'loyalsoldier-telegram', field: 'telegramcidr.txt', value: 'Telegram 列表', desc: 'Telegram IP 段（IP-CIDR），转换为源规则集里的 ip_cidr。' },
+        ],
+      },
+      {
         title: '默认值在哪里修改',
         rows: [
           { name: '分流模式 / 开关 / 自定义规则', field: '规则与设置 → 分流模式、内置规则、自定义规则', value: '保存并应用', desc: '修改后重新编译配置并重启内核；自定义规则与规则集标签引用也在这里维护。' },
@@ -100,7 +111,7 @@ export const RULE_REFERENCE: RefSection[] = [
       },
     ],
     notes: [
-      '默认策略为「规则模式」：局域网直连 → 广告拦截（REJECT）→ 大陆域名直连 → 大陆 IP 直连，其余流量由 route.final 决定（默认 proxy 节点组）。',
+      '默认策略为「规则模式」：局域网直连 → 广告拦截（REJECT）→ 大陆域名直连 → 大陆 IP 直连，其余流量由 route.final 决定（默认直连 DIRECT，可改选节点或节点组）。',
       '其余标签页是 sing-box 官方文档整理出来的字段速查，用于编写自定义规则与自定义规则集时对照。',
     ],
   },
@@ -117,7 +128,7 @@ export const RULE_REFERENCE: RefSection[] = [
           {
             name: '规则模式',
             field: 'rule',
-            value: 'geosite-cn → DIRECT；geoip-cn → DIRECT；final = 默认出站（默认 proxy）',
+            value: 'geosite-cn → DIRECT；geoip-cn → DIRECT；final = 默认出站（默认 direct）',
             desc: '按规则分流：大陆域名与大陆 IP 默认直连，广告默认 REJECT，其余流量走默认出站。每条内置规则与自定义规则都能改走指定节点或节点组。',
           },
           {

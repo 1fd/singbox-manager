@@ -633,7 +633,7 @@ impl Default for PolicyConfig {
                 log_level: "info".into(),
                 auto_detect_interface: true,
                 sniff: true,
-                default_outbound: "proxy".into(),
+                default_outbound: "direct".into(),
                 clash_api: String::new(),
                 clash_secret: String::new(),
                 log_output: String::new(),

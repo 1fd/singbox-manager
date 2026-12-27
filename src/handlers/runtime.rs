@@ -23,6 +23,25 @@ pub async fn latency_get(State(state): State<AppState>) -> Response {
     }))
 }
 
+/// Outbound used by overview latency probes marked `via: proxy`.
+///
+/// This must be the proxy node group, not `settings.default_outbound`: the
+/// routing default may be `direct` (the rule-mode default), which would make
+/// "proxied" latency readings silently measure a direct connection.
+fn latency_proxy_outbound(cfg: &crate::policy::PolicyConfig) -> String {
+    if cfg
+        .groups
+        .iter()
+        .any(|g| g.enabled && g.tag == crate::policy::PROXY_GROUP)
+    {
+        crate::policy::PROXY_GROUP.to_string()
+    } else if !cfg.settings.default_outbound.trim().is_empty() {
+        cfg.settings.default_outbound.clone()
+    } else {
+        crate::policy::PROXY_GROUP.to_string()
+    }
+}
+
 /// Probe every configured target right now and return the fresh readings.
 /// `?force=1` (manual click) bypasses the short reuse window.
 pub async fn latency_refresh(
@@ -31,16 +50,17 @@ pub async fn latency_refresh(
 ) -> Response {
     let cfg = state.policy.get();
     let targets = state.latency.targets();
+    let proxy_outbound = latency_proxy_outbound(&cfg);
     let force = matches!(q.force.as_deref(), Some("1") | Some("true"));
     let latency = if force {
         state
             .runtime
-            .refresh_latency_force(&cfg.settings.default_outbound, &targets)
+            .refresh_latency_force(&proxy_outbound, &targets)
             .await
     } else {
         state
             .runtime
-            .refresh_latency(&cfg.settings.default_outbound, &targets)
+            .refresh_latency(&proxy_outbound, &targets)
             .await
     };
     ok(json!({ "targets": targets, "latency": latency }))

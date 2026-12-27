@@ -712,6 +712,8 @@ function setLatencyInterval(value: number): void {
   } catch {
     /* storage unavailable */
   }
+  // Same-tab listeners (nodes page Fallback group) do not receive `storage`.
+  window.dispatchEvent(new CustomEvent('sb:latency-interval', { detail: value }))
   if (value <= 0) {
     clearLatencyTimer()
     return

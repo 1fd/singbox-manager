@@ -655,7 +655,7 @@ try {
   pol = await waitApi(
     'rule mode applied',
     (p) =>
-      p.settings.default_outbound === 'proxy' &&
+      p.settings.default_outbound === 'direct' &&
       p.rules.some((r) => r.name === '内置·大陆域名直连' && r.enabled && r.outbound === 'Fallback'),
   )
   const rules1 = Object.fromEntries(pol.rules.map((r) => [r.name, r]))
@@ -677,7 +677,7 @@ try {
       JSON.stringify(pol.rules[1]?.conditions) === JSON.stringify({ domain_suffix: ['example.net'] }),
     JSON.stringify(pol.rules.slice(0, 2)),
   )
-  check('默认出口为代理组', pol.settings.default_outbound === 'proxy')
+  check('默认出口为直连（DIRECT）', pol.settings.default_outbound === 'direct', pol.settings.default_outbound)
   const compiled = (await api('/api/v1/policy/compiled')).data
   const cfg0 = compiled?.config ?? compiled
   const route = cfg0?.route ?? {}
@@ -705,7 +705,7 @@ try {
       !(outbounds0.Fallback?.outbounds ?? []).includes('direct'),
     JSON.stringify({ proxy: outbounds0.proxy, fallback: outbounds0.Fallback }),
   )
-  check('编译结果 final 为 proxy', route.final === 'proxy', String(route.final))
+  check('编译结果 final 为 direct', route.final === 'direct', String(route.final))
 
   // 全局代理
   await clickMode('全局代理')
