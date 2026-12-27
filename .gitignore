@@ -20,6 +20,8 @@
 .DS_Store
 Thumbs.db
 /.ui-*/
+/.simple-profile-*/
+/.ui-verify*/
 /.tmp-*
 /.t4*
 /pol.json

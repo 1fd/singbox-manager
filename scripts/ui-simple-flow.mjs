@@ -501,7 +501,7 @@ try {
   )
   await waitFor(`document.querySelectorAll('.node-group-card').length === 2`, 'node group cards')
   await waitFor(
-    `!!document.querySelector('.node-group-card[data-group="proxy"] .group-chip-x[aria-label*="Manual-1"]')`,
+    `!!document.querySelector('.node-group-card[data-group="proxy"] .group-member-x[aria-label*="Manual-1"]')`,
     'manual node chip in proxy group',
   )
   const groupUi = await evaluate(`JSON.stringify({
@@ -509,6 +509,8 @@ try {
     proxyText: document.querySelector('.node-group-card[data-group="proxy"]')?.textContent ?? '',
     fallbackText: document.querySelector('.node-group-card[data-group="Fallback"]')?.textContent ?? '',
     draggable: [...document.querySelectorAll('.node-row')].every((r) => r.getAttribute('draggable') === 'true'),
+    proxyCards: [...document.querySelectorAll('.node-group-card[data-group="proxy"] .group-member-card')].map((c) => c.textContent.replace(/\\s+/g, ' ').trim()),
+    fallbackCards: [...document.querySelectorAll('.node-group-card[data-group="Fallback"] .group-member-card')].map((c) => c.textContent.replace(/\\s+/g, ' ').trim()),
   })`)
   const gu = JSON.parse(groupUi)
   check(
@@ -522,10 +524,17 @@ try {
       gu.draggable,
     groupUi,
   )
+  check(
+    '节点组成员以小卡片显示（含协议/类型徽标与名称）',
+    gu.proxyCards.some((t) => t.includes('Manual-1') && t.toUpperCase().includes('VLESS')) &&
+      gu.fallbackCards.some((t) => t.includes('Manual-1')) &&
+      gu.proxyCards.some((t) => t.includes('自动选择最快节点')),
+    JSON.stringify({ proxyCards: gu.proxyCards, fallbackCards: gu.fallbackCards }),
+  )
 
   // remove Manual-1 from `proxy` via chip ×, then drag it back in
   const removed = await evaluate(`(() => {
-    const btn = document.querySelector('.node-group-card[data-group="proxy"] .group-chip-x[aria-label*="Manual-1"]');
+    const btn = document.querySelector('.node-group-card[data-group="proxy"] .group-member-x[aria-label*="Manual-1"]');
     if (!btn) return false;
     btn.click();
     return true;
@@ -542,7 +551,7 @@ try {
     JSON.stringify({ proxy: gr.proxy.members, Fallback: gr.Fallback.members }),
   )
   await waitFor(
-    `!document.querySelector('.node-group-card[data-group="proxy"] .group-chip-x[aria-label*="Manual-1"]') && !document.querySelector('.group-chip-x:disabled')`,
+    `!document.querySelector('.node-group-card[data-group="proxy"] .group-member-x[aria-label*="Manual-1"]') && !document.querySelector('.group-member-x:disabled')`,
     'group card refreshed',
   )
   await evaluate(`(() => {
@@ -565,7 +574,7 @@ try {
     groupsOf(pol).proxy.members.includes('Manual-1'),
     JSON.stringify(groupsOf(pol).proxy.members),
   )
-  await waitFor(`!document.querySelector('.group-chip-x:disabled')`, 'drag apply finished')
+  await waitFor(`!document.querySelector('.group-member-x:disabled')`, 'drag apply finished')
 
   // 3) use node
   await waitFor(`[...document.querySelectorAll('.node-row')].some((r) => r.textContent.includes('Manual-1'))`, 'manual row')

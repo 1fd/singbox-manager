@@ -662,6 +662,27 @@ function ruleValueLabel(r: CustomRule): string {
   return r.kind === 'ip_is_private' ? '私有 / 局域网地址' : r.value
 }
 
+/** Short card description for a custom rule, keyed by its match kind. */
+const CUSTOM_RULE_DESC: Record<CustomRuleKind, string> = {
+  domain_suffix: '匹配该域名及其所有子域名',
+  domain_keyword: '域名包含该关键字即命中',
+  domain: '只匹配完整域名本身',
+  domain_regex: '按正则（RE2）匹配域名',
+  ip_cidr: '匹配目标 IP 段',
+  source_ip_cidr: '匹配来源 IP 段',
+  ip_is_private: '匹配私有 / 局域网地址',
+  port_range: '匹配目标端口 / 端口范围',
+  source_port_range: '匹配来源端口 / 端口范围',
+  network: '按传输层协议匹配',
+  protocol: '按嗅探出的应用协议匹配',
+  process_name: '按进程名匹配',
+  rule_set: '匹配规则集内的条目',
+}
+
+function customRuleDesc(r: CustomRule): string {
+  return CUSTOM_RULE_DESC[r.kind] ?? ''
+}
+
 function setCustomTarget(id: string, target: string): void {
   if (!profile.value) return
   profile.value = {
@@ -1035,89 +1056,152 @@ async function checkDnsUpstream(): Promise<void> {
             <span class="panel-title">内置规则</span>
             <span class="panel-sub">规则集默认直连（DIRECT）/ 去广告 REJECT；每条规则的出口都可改选某个节点或节点组</span>
           </div>
-          <div class="toggle-list">
-            <div class="toggle-row builtin-rule-row">
-              <div class="builtin-rule-main">
-                <ToggleSwitch
-                  :model-value="profile.lanDirect"
-                  label="局域网 / 私有地址直连"
-                  title="私有 IP 与局域网地址不经过代理"
-                  @update:model-value="setLan"
-                />
-                <span class="field-hint">192.168.x.x、10.x.x.x、127.0.0.1 等地址；默认直连（DIRECT）</span>
+          <div class="rule-card-list">
+            <div class="rule-card" :class="{ 'is-off': !profile.lanDirect }">
+              <span class="rule-card-icon" aria-hidden="true"><Icon name="server" :size="15" /></span>
+              <div class="rule-card-main">
+                <div class="rule-card-title">
+                  <ToggleSwitch
+                    :model-value="profile.lanDirect"
+                    label="局域网 / 私有地址直连"
+                    title="私有 IP 与局域网地址不经过代理"
+                    @update:model-value="setLan"
+                  />
+                  <span class="rule-code mono">ip_is_private</span>
+                </div>
+                <div class="rule-card-desc">192.168.x.x、10.x.x.x、127.0.0.1 等私有地址不经过代理</div>
               </div>
-              <Select
-                input-id="builtin-lan-target"
-                class="rule-target-select"
-                :model-value="profile.lanOutbound"
-                :options="targetOptions"
-                option-label="label"
-                option-value="value"
-                :disabled="!profile.lanDirect"
-                aria-label="局域网 / 私有地址规则的出口"
-                @update:model-value="(v: string) => setBuiltinTarget('lanOutbound', v)"
-              />
-            </div>
-            <div class="toggle-row builtin-rule-row">
-              <div class="builtin-rule-main">
-                <ToggleSwitch
-                  :model-value="profile.adsBlock"
-                  label="广告拦截"
-                  title="命中广告域名的连接直接拒绝"
-                  @update:model-value="setAds"
+              <div class="rule-card-target">
+                <span class="rule-target-k">出口</span>
+                <Select
+                  input-id="builtin-lan-target"
+                  class="rule-target-select"
+                  :model-value="profile.lanOutbound"
+                  :options="targetOptions"
+                  option-label="label"
+                  option-value="value"
+                  :disabled="!profile.lanDirect"
+                  aria-label="局域网 / 私有地址规则的出口"
+                  @update:model-value="(v: string) => setBuiltinTarget('lanOutbound', v)"
                 />
-                <span class="field-hint">广告域名规则集 geosite-category-ads-all；默认 REJECT（拦截）</span>
               </div>
-              <Select
-                input-id="builtin-ads-target"
-                class="rule-target-select"
-                :model-value="profile.adsOutbound"
-                :options="targetOptions"
-                option-label="label"
-                option-value="value"
-                :disabled="!profile.adsBlock"
-                aria-label="广告拦截规则的出口"
-                @update:model-value="(v: string) => setBuiltinTarget('adsOutbound', v)"
-              />
             </div>
+
+            <div class="rule-card" :class="{ 'is-off': !profile.adsBlock }">
+              <span class="rule-card-icon" aria-hidden="true"><Icon name="shield" :size="15" /></span>
+              <div class="rule-card-main">
+                <div class="rule-card-title">
+                  <ToggleSwitch
+                    :model-value="profile.adsBlock"
+                    label="广告拦截"
+                    title="命中广告域名的连接直接拒绝"
+                    @update:model-value="setAds"
+                  />
+                  <span class="rule-code mono">geosite-category-ads-all</span>
+                </div>
+                <div class="rule-card-desc">命中广告域名列表的连接直接拒绝；默认 REJECT（拦截）</div>
+              </div>
+              <div class="rule-card-target">
+                <span class="rule-target-k">出口</span>
+                <Select
+                  input-id="builtin-ads-target"
+                  class="rule-target-select"
+                  :model-value="profile.adsOutbound"
+                  :options="targetOptions"
+                  option-label="label"
+                  option-value="value"
+                  :disabled="!profile.adsBlock"
+                  aria-label="广告拦截规则的出口"
+                  @update:model-value="(v: string) => setBuiltinTarget('adsOutbound', v)"
+                />
+              </div>
+            </div>
+
             <template v-if="profile.mode === 'rule'">
-              <div class="toggle-row builtin-rule-row">
-                <div class="builtin-rule-main">
-                  <span class="field-label">大陆域名规则集（geosite-cn）</span>
-                  <span class="field-hint">命中大陆域名列表的连接；默认直连（DIRECT）</span>
+              <div class="rule-card">
+                <span class="rule-card-icon" aria-hidden="true"><Icon name="globe" :size="15" /></span>
+                <div class="rule-card-main">
+                  <div class="rule-card-title">
+                    <span class="rule-card-name">大陆域名</span>
+                    <span class="rule-code mono">geosite-cn</span>
+                  </div>
+                  <div class="rule-card-desc">命中大陆域名列表的连接；默认 DIRECT（直连）</div>
                 </div>
-                <Select
-                  input-id="builtin-cn-domain-target"
-                  class="rule-target-select"
-                  :model-value="profile.cnDomainOutbound"
-                  :options="targetOptions"
-                  option-label="label"
-                  option-value="value"
-                  aria-label="大陆域名规则的出口"
-                  @update:model-value="(v: string) => setBuiltinTarget('cnDomainOutbound', v)"
-                />
+                <div class="rule-card-target">
+                  <span class="rule-target-k">出口</span>
+                  <Select
+                    input-id="builtin-cn-domain-target"
+                    class="rule-target-select"
+                    :model-value="profile.cnDomainOutbound"
+                    :options="targetOptions"
+                    option-label="label"
+                    option-value="value"
+                    aria-label="大陆域名规则的出口"
+                    @update:model-value="(v: string) => setBuiltinTarget('cnDomainOutbound', v)"
+                  />
+                </div>
               </div>
-              <div class="toggle-row builtin-rule-row">
-                <div class="builtin-rule-main">
-                  <span class="field-label">大陆 IP 规则集（geoip-cn）</span>
-                  <span class="field-hint">命中大陆 IP 列表的连接；默认直连（DIRECT）</span>
+
+              <div class="rule-card">
+                <span class="rule-card-icon" aria-hidden="true"><Icon name="dns" :size="15" /></span>
+                <div class="rule-card-main">
+                  <div class="rule-card-title">
+                    <span class="rule-card-name">大陆 IP</span>
+                    <span class="rule-code mono">geoip-cn</span>
+                  </div>
+                  <div class="rule-card-desc">命中大陆 IP 列表的连接；默认 DIRECT（直连）</div>
                 </div>
-                <Select
-                  input-id="builtin-cn-ip-target"
-                  class="rule-target-select"
-                  :model-value="profile.cnIpOutbound"
-                  :options="targetOptions"
-                  option-label="label"
-                  option-value="value"
-                  aria-label="大陆 IP 规则的出口"
-                  @update:model-value="(v: string) => setBuiltinTarget('cnIpOutbound', v)"
-                />
+                <div class="rule-card-target">
+                  <span class="rule-target-k">出口</span>
+                  <Select
+                    input-id="builtin-cn-ip-target"
+                    class="rule-target-select"
+                    :model-value="profile.cnIpOutbound"
+                    :options="targetOptions"
+                    option-label="label"
+                    option-value="value"
+                    aria-label="大陆 IP 规则的出口"
+                    @update:model-value="(v: string) => setBuiltinTarget('cnIpOutbound', v)"
+                  />
+                </div>
               </div>
-              <div class="toggle-row builtin-rule-row">
-                <div class="builtin-rule-main">
-                  <span class="field-label">默认出站（未命中以上规则）</span>
-                  <span class="field-hint">规则模式兜底：其余流量走这里；默认「全球加速」proxy 节点组</span>
+
+              <div class="rule-card rule-card-final">
+                <span class="rule-card-icon" aria-hidden="true"><Icon name="arrow-right" :size="15" /></span>
+                <div class="rule-card-main">
+                  <div class="rule-card-title">
+                    <span class="rule-card-name">默认出站</span>
+                    <span class="rule-code mono">final</span>
+                  </div>
+                  <div class="rule-card-desc">未命中以上规则时的兜底出口；默认走 proxy 节点组</div>
                 </div>
+                <div class="rule-card-target">
+                  <span class="rule-target-k">出口</span>
+                  <Select
+                    input-id="rule-final-target"
+                    class="rule-target-select"
+                    :model-value="profile.finalOutbound"
+                    :options="targetOptions"
+                    option-label="label"
+                    option-value="value"
+                    aria-label="规则模式默认出站"
+                    @update:model-value="(v: string) => setBuiltinTarget('finalOutbound', v)"
+                  />
+                </div>
+              </div>
+            </template>
+
+            <div v-else-if="profile.mode === 'global'" class="rule-card rule-card-final">
+              <span class="rule-card-icon" aria-hidden="true"><Icon name="arrow-right" :size="15" /></span>
+              <div class="rule-card-main">
+                <div class="rule-card-title">
+                  <span class="rule-card-name">全局出口</span>
+                  <span class="rule-code mono">final</span>
+                </div>
+                <div class="rule-card-desc">全局代理：未命中局域网 / 广告规则的流量都走这里；默认「全球加速」proxy 节点组</div>
+              </div>
+              <div class="rule-card-target">
+                <span class="rule-target-k">出口</span>
                 <Select
                   input-id="rule-final-target"
                   class="rule-target-select"
@@ -1125,34 +1209,25 @@ async function checkDnsUpstream(): Promise<void> {
                   :options="targetOptions"
                   option-label="label"
                   option-value="value"
-                  aria-label="规则模式默认出站"
+                  aria-label="全局代理出口"
                   @update:model-value="(v: string) => setBuiltinTarget('finalOutbound', v)"
                 />
               </div>
-            </template>
-            <div v-else-if="profile.mode === 'global'" class="toggle-row builtin-rule-row">
-              <div class="builtin-rule-main">
-                <span class="field-label">全局出口</span>
-                <span class="field-hint">全局代理：未命中上面规则的流量都走这里；默认「全球加速」proxy 节点组</span>
-              </div>
-              <Select
-                input-id="rule-final-target"
-                class="rule-target-select"
-                :model-value="profile.finalOutbound"
-                :options="targetOptions"
-                option-label="label"
-                option-value="value"
-                aria-label="全局代理出口"
-                @update:model-value="(v: string) => setBuiltinTarget('finalOutbound', v)"
-              />
             </div>
-            <div v-else class="toggle-row builtin-rule-row">
-              <div class="builtin-rule-main">
-                <span class="field-label">直连模式</span>
-                <span class="field-hint">除局域网直连与广告拦截外，所有流量直连（DIRECT）</span>
+
+            <div v-else class="rule-card rule-card-final">
+              <span class="rule-card-icon" aria-hidden="true"><Icon name="arrow-right" :size="15" /></span>
+              <div class="rule-card-main">
+                <div class="rule-card-title">
+                  <span class="rule-card-name">直连模式</span>
+                  <span class="rule-code mono">final</span>
+                </div>
+                <div class="rule-card-desc">除局域网直连与广告拦截外，所有流量直连（DIRECT）</div>
               </div>
+              <span class="rule-fixed-target">全部 DIRECT</span>
             </div>
           </div>
+
           <div class="ruleset-list">
             <div class="ruleset-head">
               <span class="field-label">内置规则集</span>
@@ -1166,17 +1241,22 @@ async function checkDnsUpstream(): Promise<void> {
                 @click="updateAllRuleSets"
               />
             </div>
-            <div v-for="r in BUILTIN_RULESETS" :key="r.tag" class="ruleset-row">
-              <span class="ruleset-name">
-                {{ r.label }} <span class="mono">{{ r.tag }}</span>
-                <span v-if="assetMeta(r.tag)" class="ruleset-meta">{{ assetMeta(r.tag) }}</span>
-              </span>
-              <span
-                class="badge"
-                :class="installed.has(r.tag) ? 'ok' : neededTags.has(r.tag) ? 'warn' : 'info'"
-              >
-                {{ installed.has(r.tag) ? '已安装' : neededTags.has(r.tag) ? '保存时自动下载' : '未安装' }}
-              </span>
+            <div class="ruleset-grid">
+              <div v-for="r in BUILTIN_RULESETS" :key="r.tag" class="ruleset-row ruleset-tile">
+                <div class="ruleset-tile-head">
+                  <span class="ruleset-name">{{ r.label }}</span>
+                  <span
+                    class="badge"
+                    :class="installed.has(r.tag) ? 'ok' : neededTags.has(r.tag) ? 'warn' : 'info'"
+                  >
+                    {{ installed.has(r.tag) ? '已安装' : neededTags.has(r.tag) ? '保存时自动下载' : '未安装' }}
+                  </span>
+                </div>
+                <div class="ruleset-tile-meta">
+                  <span class="mono">{{ r.tag }}</span>
+                  <span v-if="assetMeta(r.tag)" class="ruleset-meta">{{ assetMeta(r.tag) }}</span>
+                </div>
+              </div>
             </div>
             <div v-if="rulesetNote" class="field-hint" role="status" aria-live="polite">{{ rulesetNote }}</div>
             <div v-if="rulesetError" class="field-error" role="alert">{{ rulesetError }}</div>
@@ -1251,10 +1331,16 @@ async function checkDnsUpstream(): Promise<void> {
           <p class="custom-rule-hint field-hint" aria-live="polite">{{ RULE_HINT[newRule.kind] }}</p>
           <div v-if="ruleError" id="rule-error" class="field-error" role="alert" style="margin-top: 8px">{{ ruleError }}</div>
           <div v-if="profile.custom.length" class="custom-list">
-            <div v-for="r in profile.custom" :key="r.id" class="custom-row">
-              <span class="badge info">{{ RULE_KIND_LABEL[r.kind] }}</span>
-              <span class="mono custom-value">{{ ruleValueLabel(r) }}</span>
-              <span class="spacer"></span>
+            <div v-for="r in profile.custom" :key="r.id" class="custom-row rule-card">
+              <span class="rule-kind-badge">{{ RULE_KIND_LABEL[r.kind] }}</span>
+              <div class="rule-card-main">
+                <div class="rule-card-title">
+                  <span class="custom-value mono">{{ ruleValueLabel(r) }}</span>
+                </div>
+                <div class="rule-card-desc">
+                  {{ customRuleDesc(r) }} · 出口 <strong class="rule-target-text">{{ ruleTargetLabel(r.action) }}</strong>
+                </div>
+              </div>
               <Select
                 class="rule-target-select custom-target-select"
                 :model-value="r.action"
@@ -1267,13 +1353,17 @@ async function checkDnsUpstream(): Promise<void> {
               <Button class="btn btn-sm btn-danger" label="删除" @click="removeRule(r.id)" />
             </div>
           </div>
-          <div v-else class="empty" style="padding: 14px 0">还没有自定义规则</div>
+          <div v-else class="empty rule-empty">还没有自定义规则，用上方表单添加一条</div>
           <div v-if="profile.others.length" class="other-rules">
-            <div class="field-label" style="margin-bottom: 6px">保留的已有规则</div>
-            <div v-for="r in profile.others" :key="r.id" class="custom-row">
-              <span class="badge info">{{ ruleTargetLabel(r.outbound) }}</span>
-              <span class="custom-value">{{ r.name || '未命名规则' }}</span>
-              <span class="spacer"></span>
+            <div class="field-label" style="margin-bottom: 8px">保留的已有规则</div>
+            <div v-for="r in profile.others" :key="r.id" class="custom-row rule-card">
+              <span class="rule-kind-badge">{{ ruleTargetLabel(r.outbound) }}</span>
+              <div class="rule-card-main">
+                <div class="rule-card-title">
+                  <span class="custom-value">{{ r.name || '未命名规则' }}</span>
+                </div>
+                <div class="rule-card-desc">未识别的规则条件，保存时原样保留</div>
+              </div>
               <Button class="btn btn-sm btn-danger" label="删除" @click="removeOther(r.id)" />
             </div>
           </div>

@@ -82,10 +82,35 @@ const nodeGroups = computed<GroupItem[]>(() => {
     .filter((g): g is GroupItem => !!g)
 })
 
+const nodeByTag = computed(() => new Map((policy.value?.nodes ?? []).map((n) => [n.tag, n])))
+
 function memberLabel(tag: string): string {
   if (tag === 'direct') return '直连（DIRECT）'
   if (GROUP_META[tag]) return `${GROUP_META[tag].label}（${tag}）`
   return tag
+}
+
+/** Small-card text for a group member: protocol/strategy badge, name, detail. */
+function memberBadge(tag: string): string {
+  if (tag === 'direct') return 'DIRECT'
+  if (GROUP_META[tag]) {
+    const g = policy.value?.groups.find((x) => x.tag === tag)
+    return (g?.strategy || 'group').toUpperCase()
+  }
+  return (nodeByTag.value.get(tag)?.type || 'node').toUpperCase()
+}
+
+function memberName(tag: string): string {
+  if (tag === 'direct') return '直连'
+  if (GROUP_META[tag]) return GROUP_META[tag].label
+  return tag
+}
+
+function memberSub(tag: string): string {
+  if (tag === 'direct') return 'DIRECT'
+  if (GROUP_META[tag]) return `节点组 · ${tag}`
+  const n = nodeByTag.value.get(tag)
+  return n ? `${n.server}:${n.server_port}` : tag
 }
 
 function groupDesc(g: GroupItem): string {
@@ -543,26 +568,31 @@ async function applyAfterChange(reason: string): Promise<void> {
             <span class="node-group-count">{{ g.members.length }} 个成员</span>
           </div>
           <div class="node-group-desc">{{ groupDesc(g) }}</div>
-          <div class="node-group-members">
-            <span
+          <div class="group-member-grid">
+            <div
               v-for="m in g.members"
               :key="m"
-              class="group-chip"
-              :class="{ 'is-current': g.tag === PROXY_GROUP && m === g.default, 'is-group': !!GROUP_META[m] }"
+              class="group-member-card"
+              :class="{ 'is-group': !!GROUP_META[m] || m === 'direct', 'is-current': g.tag === PROXY_GROUP && m === g.default }"
+              :title="memberLabel(m)"
             >
-              {{ memberLabel(m) }}
-              <span v-if="g.tag === PROXY_GROUP && m === g.default" class="group-chip-cur">当前</span>
-              <button
-                v-if="canRemoveMember(g, m)"
-                type="button"
-                class="group-chip-x"
-                :aria-label="`从节点组 ${g.tag} 移除 ${m}`"
-                :disabled="!!acting"
-                @click="removeFromGroup(g.tag, m)"
-              >
-                ×
-              </button>
-            </span>
+              <div class="group-member-top">
+                <span class="group-member-badge">{{ memberBadge(m) }}</span>
+                <span v-if="g.tag === PROXY_GROUP && m === g.default" class="group-member-cur">当前</span>
+                <button
+                  v-if="canRemoveMember(g, m)"
+                  type="button"
+                  class="group-member-x"
+                  :aria-label="`从节点组 ${g.tag} 移除 ${m}`"
+                  :disabled="!!acting"
+                  @click="removeFromGroup(g.tag, m)"
+                >
+                  ×
+                </button>
+              </div>
+              <div class="group-member-name">{{ memberName(m) }}</div>
+              <div class="group-member-sub">{{ memberSub(m) }}</div>
+            </div>
             <span v-if="!g.members.length" class="group-empty-hint">暂无成员，把节点拖到这里</span>
           </div>
           <div class="group-drop-zone" :class="{ 'is-over': dragOver === g.tag }">
