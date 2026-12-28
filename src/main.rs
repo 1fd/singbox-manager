@@ -7,6 +7,7 @@ mod clash;
 mod compat;
 mod config;
 mod dns_guard;
+mod devnames;
 mod download;
 mod error;
 mod exit;

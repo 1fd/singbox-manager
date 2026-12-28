@@ -394,6 +394,8 @@ pub struct Runtime {
     /// Serializes explicit latency probe rounds so an auto refresh and a
     /// manual click cannot stack probes on the kernel.
     probe_lock: tokio::sync::Mutex<()>,
+    /// Maps LAN source IPs to device names (DHCP leases / hosts / PTR).
+    devnames: crate::devnames::DeviceNames,
 }
 
 impl Runtime {
@@ -403,6 +405,7 @@ impl Runtime {
             client: ClashClient::new(&cfg.clash_api, secret),
             inner: Mutex::new(Inner::default()),
             probe_lock: tokio::sync::Mutex::new(()),
+            devnames: crate::devnames::DeviceNames::new(),
         })
     }
 
@@ -794,7 +797,11 @@ impl Runtime {
             x.cmp(&y)
         });
         let payload = json!({ "items": rows, "total": rows.len(), "mock": false });
-        Ok(self.with_connection_rates(payload))
+        let mut payload = self.with_connection_rates(payload);
+        if let Some(items) = payload.get_mut("items").and_then(|v| v.as_array_mut()) {
+            self.devnames.annotate(items.as_mut_slice()).await;
+        }
+        Ok(payload)
     }
 
     /// Adds `upload_rate` / `download_rate` (bytes per second) to every row by

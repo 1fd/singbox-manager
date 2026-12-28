@@ -153,6 +153,28 @@ html body .p-button.btn {
 html body .p-button.btn:focus-visible { outline: none; box-shadow: var(--focus); }
 html body .p-button.btn:disabled { opacity: .48; cursor: not-allowed; }
 html body .p-button.btn .p-ink { background: rgba(24, 163, 186, .16); }
+/* Aura paints `:hover` text with the primary contrast colour (#fff) and its
+   sheet is injected after ours, so plain .btn buttons turned white on the
+   light hover/active background (the page refresh button in particular).
+   Re-assert ink text for neutral buttons and keep each variant on its colour. */
+html body .p-button.btn:not(.btn-primary):not(.btn-danger):not(.btn-ghost):hover:not(:disabled),
+html body .p-button.btn:not(.btn-primary):not(.btn-danger):not(.btn-ghost):active:not(:disabled),
+html body .p-button.btn:not(.btn-primary):not(.btn-danger):not(.btn-ghost):focus,
+html body .p-button.btn:not(.btn-primary):not(.btn-danger):not(.btn-ghost):focus-visible {
+  color: var(--text);
+}
+html body .p-button.btn.btn-primary:hover:not(:disabled),
+html body .p-button.btn.btn-primary:active:not(:disabled),
+html body .p-button.btn.btn-primary:focus,
+html body .p-button.btn.btn-primary:focus-visible { color: var(--primary-fg); }
+html body .p-button.btn.btn-danger:hover:not(:disabled),
+html body .p-button.btn.btn-danger:active:not(:disabled),
+html body .p-button.btn.btn-danger:focus,
+html body .p-button.btn.btn-danger:focus-visible { color: var(--danger); }
+html body .p-button.btn.btn-ghost:hover:not(:disabled),
+html body .p-button.btn.btn-ghost:active:not(:disabled),
+html body .p-button.btn.btn-ghost:focus,
+html body .p-button.btn.btn-ghost:focus-visible { color: var(--muted); }
 
 /* Inputs / textareas (InputText, Textarea and Password's inner input share the
    same 36px / 8px / focus-ring box as the hand-written inputs). */

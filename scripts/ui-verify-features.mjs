@@ -314,8 +314,8 @@ try {
   const ruleSetTags = (cfg.route?.rule_set ?? []).map((r) => r.tag)
   check('编译结果包含所需规则集定义', ['geosite-cn', 'geoip-cn', 'geosite-category-ads-all'].every((t) => ruleSetTags.includes(t)), ruleSetTags.join(','))
   check('编译结果包含导入的节点出口', ['Manual-Edit', 'Sub-A', 'Sub-B', 'Sub-C'].every((t) => (cfg.outbounds ?? []).some((o) => o.tag === t)), (cfg.outbounds ?? []).map((o) => o.tag).join(','))
-  const rsBadges = await evaluate(`[...document.querySelectorAll('.ruleset-row .badge')].map((b) => b.textContent.trim())`)
-  check('规则集状态显示为已安装', rsBadges.length > 0 && rsBadges.every((t) => t === '已安装'), rsBadges.join(','))
+  const rsBadges = await evaluate(`[...document.querySelectorAll('.builtin-ruleset-row .badge')].map((b) => b.textContent.trim())`)
+  check('规则集状态显示为已下载', rsBadges.length > 0 && rsBadges.every((t) => t === '已下载'), rsBadges.join(','))
   await writeFile(path.join(OUT, 'compiled-bypass-cn.json'), JSON.stringify(cfg, null, 2))
 
   // 手动「更新规则集」：强制重新在线下载全部内置规则集，并重启内核应用（需要网络）
@@ -330,10 +330,10 @@ try {
   const srsAssets = (geoAfter.assets ?? []).filter((a) => a.valid && a.format === 'srs')
   const refreshed = srsAssets.filter((a) => modBefore[a.rule_set_tag] !== a.modified).length
   check('手动更新规则集：重新下载并应用', rulesetNote.includes('规则集已更新并应用') && !rulesetErr && srsAssets.length === 3, `${rulesetNote}${rulesetErr ? ' | ' + rulesetErr : ''} files=${srsAssets.length} changed=${refreshed}`)
-  const rsBadges2 = await evaluate(`[...document.querySelectorAll('.ruleset-row .badge')].map((b) => b.textContent.trim())`)
-  check('手动更新后规则集仍显示已安装', rsBadges2.length === 3 && rsBadges2.every((t) => t === '已安装'), rsBadges2.join(','))
-  const rsMeta = await evaluate(`[...document.querySelectorAll('.ruleset-row .ruleset-meta')].map((b) => b.textContent.trim())`)
-  check('规则集条目显示大小与更新时间', rsMeta.length === 3 && rsMeta.every((t) => /KB|MB|B/.test(t)), rsMeta.join(' | '))
+  const rsBadges2 = await evaluate(`[...document.querySelectorAll('.builtin-ruleset-row .badge')].map((b) => b.textContent.trim())`)
+  check('手动更新后规则集仍显示已下载', rsBadges2.length === 3 && rsBadges2.every((t) => t === '已下载'), rsBadges2.join(','))
+  const rsMeta = await evaluate(`[...document.querySelectorAll('.builtin-ruleset-row .crs-meta')].map((b) => b.textContent.replace(/\\s+/g, ' ').trim())`)
+  check('规则集条目显示大小与更新时间', rsMeta.length === 3 && rsMeta.every((t) => /大小/.test(t) && /更新/.test(t) && /KB|MB|B/.test(t)), rsMeta.join(' | '))
 
   // 全局代理模式编译校验：兜底路由走 proxy，且不再包含大陆域名 / IP 规则
   await evaluate(`(() => { const c = [...document.querySelectorAll('.mode-card')].find((x) => x.textContent.includes('全局代理')); c?.querySelector('input[type=radio]')?.click(); })()`)

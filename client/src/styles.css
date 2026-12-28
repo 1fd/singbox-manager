@@ -5568,10 +5568,10 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
 .custom-ruleset-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
 .custom-ruleset-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 13px 15px;
+  gap: 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border-soft);
   border-radius: 12px;
   background: var(--surface-2);
@@ -6268,34 +6268,6 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
   background: var(--surface-2);
 }
 
-/* Built-in rule-set tiles. */
-.ruleset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(178px, 1fr));
-  gap: 8px;
-}
-.ruleset-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-soft);
-  border-radius: 10px;
-  background: var(--surface-2);
-}
-.ruleset-tile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.ruleset-tile .ruleset-name { font-size: 13px; font-weight: 600; color: var(--text); min-width: 0; }
-.ruleset-tile-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--faint);
-}
-.ruleset-tile .ruleset-meta { font-size: 11.5px; color: var(--muted); }
 @media (max-width: 560px) {
   .rule-card { flex-wrap: wrap; }
   .rule-card-target { width: 100%; }
@@ -6327,4 +6299,145 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
 @media (max-width: 900px) {
   .custom-ruleset-row { gap: 10px; }
   .crs-actions { justify-content: flex-start; padding-top: 0; }
+}
+
+/* ======================================================================
+   Pass 2026-12-28 · rate KPI cards + built-in rule-set rows
+   ----------------------------------------------------------------------
+   - Download / upload cards: soft tinted panel, running total in the head
+     (matching the link on 连接数 / 测 NAT), and a live sparkline from the
+     snapshot history beside the headline value.
+   - Built-in rule-sets use the same row layout as custom rule-sets
+     (.custom-ruleset-row / .crs-*), with a static "系统内置" pill instead
+     of edit/delete actions.
+   ====================================================================== */
+.dash-kpi.kpi-strip.kpi-4 .kpi-card.kpi-rate {
+  position: relative;
+  overflow: hidden;
+}
+.dash-kpi.kpi-strip.kpi-4 .kpi-card.kpi-rate.down {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--down) 8%, var(--panel)) 0%, var(--panel) 58%);
+  border-color: color-mix(in srgb, var(--down) 20%, var(--border));
+}
+.dash-kpi.kpi-strip.kpi-4 .kpi-card.kpi-rate.up {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--up) 8%, var(--panel)) 0%, var(--panel) 58%);
+  border-color: color-mix(in srgb, var(--up) 20%, var(--border));
+}
+.dash-kpi.kpi-strip.kpi-4 .kpi-card.kpi-rate:hover {
+  border-color: color-mix(in srgb, var(--down) 32%, var(--border));
+}
+.dash-kpi.kpi-strip.kpi-4 .kpi-card.kpi-rate.up:hover {
+  border-color: color-mix(in srgb, var(--up) 32%, var(--border));
+}
+.dash-kpi .kpi-rate-total {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dash-kpi .kpi-rate-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.dash-kpi.kpi-strip.kpi-4 .kpi-card.kpi-rate .kpi-value { margin-top: 4px; }
+.kpi-spark {
+  flex: none;
+  width: 88px;
+  height: 30px;
+  margin-bottom: 1px;
+  overflow: visible;
+}
+.kpi-spark.down { color: var(--down); }
+.kpi-spark.up { color: var(--up); }
+.kpi-spark-area { fill: currentColor; opacity: .14; }
+.kpi-spark-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+@media (max-width: 700px) {
+  .kpi-spark { width: 62px; height: 24px; }
+  .dash-kpi .kpi-rate-total { display: none; }
+}
+
+.builtin-ruleset-list { margin-top: 10px; }
+.builtin-ruleset-row { align-items: center; }
+.crs-builtin-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface);
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted);
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .builtin-ruleset-row { align-items: stretch; }
+}
+
+/* ======================================================================
+   Pass 2026-12-28b · reorder controls + cleaner custom rule / rule-set rows
+   ----------------------------------------------------------------------
+   Both editable lists get a compact ↑/↓ control on the leading edge:
+   - custom rules: changes match priority (earlier wins), saved on「保存并应用」
+   - custom rule-sets: changes list order, persisted immediately
+   Reorder is animated with TransitionGroup (.rule-list-move).
+   ====================================================================== */
+.order-ctl {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.order-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color .15s var(--ease), color .15s var(--ease);
+}
+.order-btn + .order-btn { border-left: 1px solid var(--border-soft); }
+.order-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.order-btn:active:not(:disabled) { background: var(--surface-3); }
+.order-btn:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent-line); }
+.order-btn:disabled { opacity: .3; cursor: default; }
+
+.rule-list-move { transition: transform .22s var(--ease); }
+
+/* Custom rule rows: aligned badges, no duplicated outbound wording. */
+.custom-row.rule-card { padding: 10px 12px; gap: 10px; }
+.custom-row .rule-kind-badge { min-width: 74px; justify-content: center; }
+.custom-row .rule-target-k { margin-right: -4px; }
+.custom-row .rule-card-desc { color: var(--muted); }
+
+/* Custom rule-set rows: tighter main column, centred actions. */
+.custom-ruleset-row { gap: 12px; }
+.custom-ruleset-row .crs-main { gap: 5px; }
+.custom-ruleset-row .crs-actions { padding-top: 0; }
+
+@media (max-width: 700px) {
+  .custom-row .rule-target-k { display: none; }
+  .custom-row .rule-kind-badge { min-width: 64px; }
+  .order-btn { width: 30px; height: 30px; }
 }

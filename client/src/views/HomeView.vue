@@ -297,6 +297,31 @@ function approxRate(bytes: number): string {
 }
 const downRateLabel = computed(() => (snap.value?.available ? approxRate(snap.value.download_rate) : '—'))
 const upRateLabel = computed(() => (snap.value?.available ? approxRate(snap.value.upload_rate) : '—'))
+const downTotalLabel = computed(() => (snap.value?.available ? `累计 ${fmtBytes(snap.value.download_total)}` : '—'))
+const upTotalLabel = computed(() => (snap.value?.available ? `累计 ${fmtBytes(snap.value.upload_total)}` : '—'))
+
+/** Last ~48 s of the Clash-style history series as a compact trend line for
+ *  the rate cards. Returns SVG points + a closed area polygon in a 100×30 box. */
+const RATE_SPARK_POINTS = 24
+function rateSpark(dir: 'down' | 'up'): { line: string; area: string } {
+  const hist = snap.value?.history ?? []
+  const vals = hist
+    .slice(-RATE_SPARK_POINTS)
+    .map((p) => Math.max(0, Number(dir === 'down' ? p.down : p.up) || 0))
+  if (!vals.length) return { line: '', area: '' }
+  const vs = vals.length === 1 ? [vals[0], vals[0]] : vals
+  const max = Math.max(...vs, 1)
+  const H = 30
+  const PAD = 4
+  const pts = vs.map((v, i) => [
+    (i / (vs.length - 1)) * 100,
+    H - PAD - (v / max) * (H - PAD * 2),
+  ] as const)
+  const line = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+  return { line, area: `0,${H} ${line} 100,${H}` }
+}
+const downSpark = computed(() => rateSpark('down'))
+const upSpark = computed(() => rateSpark('up'))
 /** Tooltip for the rate cards: what is measured, how often, and the running total. */
 function rateTitle(dir: 'down' | 'up'): string {
   const s = snap.value
@@ -433,6 +458,7 @@ function logTime(l: LogEntry): string {
 /* ------------------------------ clients table ------------------------------ */
 interface ClientAgg {
   ip: string
+  name: string
   count: number
   down_rate: number
   up_rate: number
@@ -448,8 +474,10 @@ function groupClients(rows: ConnectionRow[]): ClientAgg[] {
     const ip = (c.source_ip || '').trim() || '未知来源'
     let g = map.get(ip)
     if (!g) {
-      g = { ip, count: 0, down_rate: 0, up_rate: 0, total: 0, networks: [], nets: new Set() }
+      g = { ip, name: (c.device_name || '').trim(), count: 0, down_rate: 0, up_rate: 0, total: 0, networks: [], nets: new Set() }
       map.set(ip, g)
+    } else if (!g.name) {
+      g.name = (c.device_name || '').trim()
     }
     g.count += 1
     g.down_rate += c.download_rate ?? 0
@@ -975,20 +1003,46 @@ async function saveLatencyEditor(): Promise<void> {
 
     <!-- MaoFan 风格总览：KPI 四卡（图标 + 标签 + 大数值，尽量少字） -->
     <div class="kpi-strip kpi-4 dash-kpi">
-      <div class="kpi kpi-card" :title="rateTitle('down')">
+      <div class="kpi kpi-card kpi-rate down" :title="rateTitle('down')">
         <div class="kpi-head">
           <span class="kpi-ico down"><Icon name="arrow-down" :size="15" /></span>
           <span class="kpi-label">下载速率</span>
+          <span class="kpi-rate-total">{{ downTotalLabel }}</span>
         </div>
-        <div class="kpi-value">{{ downMbps }}<span class="kpi-unit">Mbps</span></div>
+        <div class="kpi-rate-main">
+          <div class="kpi-value">{{ downMbps }}<span class="kpi-unit">Mbps</span></div>
+          <svg
+            v-if="downSpark.line"
+            class="kpi-spark down"
+            viewBox="0 0 100 30"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <polygon class="kpi-spark-area" :points="downSpark.area" />
+            <polyline class="kpi-spark-line" :points="downSpark.line" />
+          </svg>
+        </div>
         <div class="kpi-sub">{{ downRateLabel }}</div>
       </div>
-      <div class="kpi kpi-card" :title="rateTitle('up')">
+      <div class="kpi kpi-card kpi-rate up" :title="rateTitle('up')">
         <div class="kpi-head">
           <span class="kpi-ico up"><Icon name="arrow-up" :size="15" /></span>
           <span class="kpi-label">上传速率</span>
+          <span class="kpi-rate-total">{{ upTotalLabel }}</span>
         </div>
-        <div class="kpi-value">{{ upMbps }}<span class="kpi-unit">Mbps</span></div>
+        <div class="kpi-rate-main">
+          <div class="kpi-value">{{ upMbps }}<span class="kpi-unit">Mbps</span></div>
+          <svg
+            v-if="upSpark.line"
+            class="kpi-spark up"
+            viewBox="0 0 100 30"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <polygon class="kpi-spark-area" :points="upSpark.area" />
+            <polyline class="kpi-spark-line" :points="upSpark.line" />
+          </svg>
+        </div>
         <div class="kpi-sub">{{ upRateLabel }}</div>
       </div>
       <div class="kpi kpi-card">
@@ -1135,7 +1189,7 @@ async function saveLatencyEditor(): Promise<void> {
         <div class="cc-split">
           <div class="cc-col cc-clients">
             <div class="cc-sub">
-              <span class="cc-sub-title">按来源 IP 聚合</span>
+              <span class="cc-sub-title">按设备聚合</span>
               <span class="cc-sub-meta">{{ connections.length }} 条活动连接</span>
             </div>
             <div class="client-table">
@@ -1150,8 +1204,8 @@ async function saveLatencyEditor(): Promise<void> {
                 <div class="client-dev">
                   <span class="client-ico"><Icon name="server" :size="15" /></span>
                   <div class="client-dev-text">
-                    <div class="client-ip mono">{{ c.ip }}</div>
-                    <div class="client-sub">{{ c.count }} 条连接</div>
+                    <div class="client-ip" :class="{ mono: !c.name }" :title="c.name ? `${c.name} · ${c.ip}` : c.ip">{{ c.name || c.ip }}</div>
+                    <div class="client-sub">{{ c.name ? `${c.ip} · ` : '' }}{{ c.count }} 条连接</div>
                   </div>
                 </div>
                 <span class="client-access">{{ c.access }}</span>

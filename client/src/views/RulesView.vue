@@ -202,13 +202,26 @@ const updateBusy = ref(false)
 const updateNote = ref('')
 const updateError = ref('')
 
-/** Size + last-modified label for an installed rule-set tile, or '' when the
- *  file is missing/invalid. */
-function assetMeta(tag: string): string {
-  const a = (geo.value?.assets ?? []).find((x) => x.rule_set_tag === tag && x.valid)
-  if (!a) return ''
-  return `${fmtBytes(a.size)} · ${fmtShortDateTime(a.modified)}`
+/** Installed built-in rule-set file info (size / mtime), or null when missing. */
+function assetOf(tag: string) {
+  return (geo.value?.assets ?? []).find((x) => x.rule_set_tag === tag && x.valid) ?? null
 }
+
+/** Built-in rule-sets rendered with the same row layout as custom rule-sets. */
+const builtinRuleSets = computed(() =>
+  BUILTIN_RULESETS.map((r) => {
+    const a = assetOf(r.tag)
+    return {
+      ...r,
+      url: `https://github.com/SagerNet/sing-${r.kind}/raw/rule-set/${r.tag}.srs`,
+      formatLabel: 'SRS 二进制',
+      installed: installed.value.has(r.tag),
+      needed: neededTags.value.has(r.tag),
+      sizeLabel: a ? fmtBytes(a.size) : '',
+      modifiedLabel: a ? fmtShortDateTime(a.modified) : '',
+    }
+  }),
+)
 
 async function loadRuleSets(): Promise<void> {
   try {
@@ -743,6 +756,36 @@ function setCustomTarget(id: string, target: string): void {
 function removeRule(id: string): void {
   if (!profile.value) return
   profile.value = { ...profile.value, custom: profile.value.custom.filter((r) => r.id !== id) }
+}
+
+/** Move a custom rule up/down in match order (earlier rules win). Takes
+ *  effect after「保存并应用」like every other edit in this panel. */
+function moveCustomRule(index: number, delta: number): void {
+  if (!profile.value || saving.value) return
+  const list = [...profile.value.custom]
+  const to = index + delta
+  if (index < 0 || to < 0 || to >= list.length) return
+  const [moved] = list.splice(index, 1)
+  list.splice(to, 0, moved)
+  profile.value = { ...profile.value, custom: list }
+}
+
+/** Move a custom rule-set up/down in the list. Order is display-only (rules
+ *  match by tag reference), so it is persisted right away. */
+async function moveRuleSet(index: number, delta: number): Promise<void> {
+  if (rsSaving.value || rulesetBusy.value) return
+  const items = ruleSets.value?.items ?? []
+  const to = index + delta
+  if (index < 0 || to < 0 || to >= items.length) return
+  const next = [...items]
+  const [moved] = next.splice(index, 1)
+  next.splice(to, 0, moved)
+  rsNote.value = ''
+  if (await persistRuleSets(next.map(toRuleSetInput))) {
+    if (!rsFormError.value) {
+      rsNote.value = `已调整规则集顺序：${moved.tag} ${delta < 0 ? '上移' : '下移'}`
+    }
+  }
 }
 
 function removeOther(id: string): void {
@@ -1290,20 +1333,35 @@ async function checkDnsUpstream(): Promise<void> {
                 @click="updateAllRuleSets"
               />
             </div>
-            <div class="ruleset-grid">
-              <div v-for="r in BUILTIN_RULESETS" :key="r.tag" class="ruleset-row ruleset-tile">
-                <div class="ruleset-tile-head">
-                  <span class="ruleset-name">{{ r.label }}</span>
-                  <span
-                    class="badge"
-                    :class="installed.has(r.tag) ? 'ok' : neededTags.has(r.tag) ? 'warn' : 'info'"
-                  >
-                    {{ installed.has(r.tag) ? '已安装' : neededTags.has(r.tag) ? '保存时自动下载' : '未安装' }}
-                  </span>
+            <div class="custom-ruleset-list builtin-ruleset-list">
+              <div v-for="r in builtinRuleSets" :key="r.tag" class="custom-ruleset-row builtin-ruleset-row">
+                <div class="crs-main">
+                  <div class="crs-title">
+                    <span class="mono crs-tag">{{ r.tag }}</span>
+                    <span class="crs-name">{{ r.label }}</span>
+                    <span class="badge" :class="r.installed ? 'ok' : r.needed ? 'warn' : 'info'">
+                      {{ r.installed ? '已下载' : r.needed ? '保存时自动下载' : '未安装' }}
+                    </span>
+                    <span class="crs-format">{{ r.formatLabel }}</span>
+                    <span v-if="!r.needed" class="crs-off-tag">未启用</span>
+                  </div>
+                  <div class="crs-url-row">
+                    <span class="mono crs-url" :title="r.url">{{ r.url }}</span>
+                  </div>
+                  <div class="crs-meta">
+                    <template v-if="r.installed">
+                      <span class="crs-meta-item">
+                        <span class="crs-meta-k">大小</span>{{ r.sizeLabel }}
+                      </span>
+                      <span class="crs-meta-item">
+                        <span class="crs-meta-k">更新</span>{{ r.modifiedLabel }}
+                      </span>
+                    </template>
+                    <span v-else class="crs-meta-hint">尚未下载，点击「更新规则集」获取</span>
+                  </div>
                 </div>
-                <div class="ruleset-tile-meta">
-                  <span class="mono">{{ r.tag }}</span>
-                  <span v-if="assetMeta(r.tag)" class="ruleset-meta">{{ assetMeta(r.tag) }}</span>
+                <div class="crs-actions">
+                  <span class="crs-builtin-pill" title="由 sing-box 官方 geosite / geoip 仓库提供，随内置规则自动启用">系统内置</span>
                 </div>
               </div>
             </div>
@@ -1315,7 +1373,7 @@ async function checkDnsUpstream(): Promise<void> {
         <section class="panel">
           <div class="panel-head">
             <span class="panel-title">自定义规则</span>
-            <span class="panel-sub">排在内置规则之前，命中即按所选节点 / 节点组 / DIRECT / REJECT 处理</span>
+            <span class="panel-sub">按从上到下顺序匹配，命中即停；排在内置规则之前，可用 ↑ ↓ 调整优先级（保存并应用后生效）</span>
           </div>
           <div class="custom-rule-form">
             <div class="field">
@@ -1379,8 +1437,30 @@ async function checkDnsUpstream(): Promise<void> {
           </div>
           <p class="custom-rule-hint field-hint" aria-live="polite">{{ RULE_HINT[newRule.kind] }}</p>
           <div v-if="ruleError" id="rule-error" class="field-error" role="alert" style="margin-top: 8px">{{ ruleError }}</div>
-          <div v-if="profile.custom.length" class="custom-list">
-            <div v-for="r in profile.custom" :key="r.id" class="custom-row rule-card">
+          <TransitionGroup v-if="profile.custom.length" name="rule-list" tag="div" class="custom-list">
+            <div v-for="(r, idx) in profile.custom" :key="r.id" class="custom-row rule-card">
+              <div class="order-ctl" role="group" :aria-label="`调整 ${ruleValueLabel(r)} 的顺序`">
+                <button
+                  type="button"
+                  class="order-btn"
+                  :disabled="idx === 0 || saving"
+                  :aria-label="`上移 ${ruleValueLabel(r)}`"
+                  :title="idx === 0 ? '已在最前' : '上移（优先匹配）'"
+                  @click="moveCustomRule(idx, -1)"
+                >
+                  <Icon name="arrow-up" :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="order-btn"
+                  :disabled="idx === profile.custom.length - 1 || saving"
+                  :aria-label="`下移 ${ruleValueLabel(r)}`"
+                  :title="idx === profile.custom.length - 1 ? '已在最后' : '下移（降低优先级）'"
+                  @click="moveCustomRule(idx, 1)"
+                >
+                  <Icon name="arrow-down" :size="13" />
+                </button>
+              </div>
               <span class="rule-kind-badge">{{ RULE_KIND_LABEL[r.kind] }}</span>
               <div class="rule-card-main">
                 <div class="rule-card-title">
@@ -1391,10 +1471,9 @@ async function checkDnsUpstream(): Promise<void> {
                     title="规则集列表中没有这个标签（可能已被重命名或删除），请在下方规则集中确认"
                   >规则集不存在</span>
                 </div>
-                <div class="rule-card-desc">
-                  {{ customRuleDesc(r) }} · 出口 <strong class="rule-target-text">{{ ruleTargetLabel(r.action) }}</strong>
-                </div>
+                <div class="rule-card-desc">{{ customRuleDesc(r) }}</div>
               </div>
+              <span class="rule-target-k">出口</span>
               <Select
                 class="rule-target-select custom-target-select"
                 :model-value="r.action"
@@ -1406,7 +1485,7 @@ async function checkDnsUpstream(): Promise<void> {
               />
               <Button class="btn btn-sm btn-danger" label="删除" @click="removeRule(r.id)" />
             </div>
-          </div>
+          </TransitionGroup>
           <div v-else class="empty rule-empty">还没有自定义规则，用上方表单添加一条</div>
           <div v-if="profile.others.length" class="other-rules">
             <div class="field-label" style="margin-bottom: 8px">保留的已有规则</div>
@@ -1556,13 +1635,40 @@ async function checkDnsUpstream(): Promise<void> {
           <div v-if="rsFormError" class="field-error rs-msg" role="alert">{{ rsFormError }}</div>
           <div v-if="rsNote" class="field-hint rs-msg" role="status" aria-live="polite">{{ rsNote }}</div>
 
-          <div v-if="(ruleSets?.items ?? []).length" class="custom-ruleset-list">
+          <TransitionGroup
+            v-if="(ruleSets?.items ?? []).length"
+            name="rule-list"
+            tag="div"
+            class="custom-ruleset-list"
+          >
             <div
-              v-for="item in ruleSets?.items"
+              v-for="(item, idx) in ruleSets?.items"
               :key="item.id"
               class="custom-ruleset-row"
               :class="{ 'is-off': !item.enabled }"
             >
+              <div class="order-ctl" role="group" :aria-label="`调整 ${item.tag} 的显示顺序`">
+                <button
+                  type="button"
+                  class="order-btn"
+                  :disabled="idx === 0 || rsSaving || rulesetBusy"
+                  :aria-label="`上移 ${item.tag}`"
+                  :title="idx === 0 ? '已在最前' : '上移'"
+                  @click="moveRuleSet(idx, -1)"
+                >
+                  <Icon name="arrow-up" :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="order-btn"
+                  :disabled="idx === (ruleSets?.items?.length ?? 0) - 1 || rsSaving || rulesetBusy"
+                  :aria-label="`下移 ${item.tag}`"
+                  :title="idx === (ruleSets?.items?.length ?? 0) - 1 ? '已在最后' : '下移'"
+                  @click="moveRuleSet(idx, 1)"
+                >
+                  <Icon name="arrow-down" :size="13" />
+                </button>
+              </div>
               <div class="crs-main">
                 <div class="crs-title">
                   <span class="mono crs-tag">{{ item.tag }}</span>
@@ -1610,7 +1716,7 @@ async function checkDnsUpstream(): Promise<void> {
                 <Button class="btn btn-sm btn-danger" label="删除" :disabled="rsSaving || rulesetBusy" @click="removeRuleSet(item)" />
               </div>
             </div>
-          </div>
+          </TransitionGroup>
           <div v-else class="rs-empty">
             <span class="rs-empty-title">还没有自定义规则集</span>
             <span class="field-hint">填写上方标签与地址即可添加，添加后点击「立即在线更新」下载规则内容</span>
