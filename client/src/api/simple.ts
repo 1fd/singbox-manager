@@ -121,6 +121,10 @@ export interface RuleProfile {
   cnDomainOutbound: string
   /** Rule mode: outbound for the mainland-IP rule-set (geoip-cn). */
   cnIpOutbound: string
+  /** Built-in DoT rule: send target port 853 (DNS over TLS) to the proxy group. */
+  dotProxy: boolean
+  /** Outbound for the built-in DoT (port 853) rule; default `proxy`. */
+  dotOutbound: string
   /** Rule mode / global mode: fallback outbound for everything unmatched. */
   finalOutbound: string
   /** DNS prefers IPv6 (`prefer_ipv6`) instead of the default `prefer_ipv4`. */
@@ -828,9 +832,28 @@ function isEmptyConditions(r: RuleItem): boolean {
   return typeof c === 'object' && c !== null && Object.keys(c).length === 0
 }
 
+/** Canonical sing-box form of the DNS-over-TLS port (853). */
+const DOT_PORT_RANGE = '853:853'
+
+/** Built-in DoT rule: target port 853 (DNS over TLS) → proxy group. */
+function isDotRule(r: RuleItem): boolean {
+  if (isCustomNamed(r) || r.invert) return false
+  const c = r.conditions ?? {}
+  const keys = Object.keys(c)
+  if (keys.length !== 1 || keys[0] !== 'port_range') return false
+  const list = c.port_range
+  return (
+    Array.isArray(list) &&
+    list.length === 1 &&
+    typeof list[0] === 'string' &&
+    portRangeForKernel(list[0]) === DOT_PORT_RANGE
+  )
+}
+
 function isBuiltinRule(r: RuleItem): boolean {
   return (
     isLanRule(r) ||
+    isDotRule(r) ||
     isAdsRule(r) ||
     isCnDomainRule(r) ||
     isCnIpRule(r) ||
@@ -870,6 +893,7 @@ export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
   const cnDomainRule = rules.find(isCnDomainRule)
   const cnIpRule = rules.find(isCnIpRule)
   const gfwRule = rules.find(isGfwRule)
+  const dotRule = rules.find(isDotRule)
   const catchAll = rules.find(
     (r) =>
       isEmptyConditions(r) &&
@@ -930,6 +954,8 @@ export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
     lanOutbound: pick(lanRule?.outbound, 'direct'),
     cnDomainOutbound: pick(cnDomainRule?.outbound, 'direct'),
     cnIpOutbound: pick(cnIpRule?.outbound, 'direct'),
+    dotProxy: dotRule ? dotRule.enabled !== false : true,
+    dotOutbound: pick(dotRule?.outbound, PROXY_GROUP),
     finalOutbound,
     ipv6: strategy === 'prefer_ipv6' || strategy === 'ipv6_only',
     custom,
@@ -976,6 +1002,22 @@ export function buildRules(
     })
   }
   for (const r of profile.others) rules.push(r)
+
+  // Built-in DoT rule comes first so port 853 traffic (DNS over TLS) is sent
+  // to the proxy group before the LAN / mainland rules can claim it. Only
+  // rule mode needs it: global mode already proxies everything and direct
+  // mode is explicitly all-direct.
+  if (profile.mode === 'rule') {
+    rules.push(
+      builtinRule(
+        existing,
+        '内置·DoT 853 走代理',
+        target(profile.dotOutbound, PROXY_GROUP),
+        { port_range: [DOT_PORT_RANGE] },
+        profile.dotProxy,
+      ),
+    )
+  }
 
   rules.push(
     builtinRule(

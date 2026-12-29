@@ -536,9 +536,15 @@ function setLan(v: boolean): void {
   profile.value = { ...profile.value, lanDirect: v }
 }
 
+function setDot(v: boolean): void {
+  if (!profile.value) return
+  profile.value = { ...profile.value, dotProxy: v }
+}
+
 type BuiltinTargetKey =
   | 'lanOutbound'
   | 'adsOutbound'
+  | 'dotOutbound'
   | 'cnDomainOutbound'
   | 'cnIpOutbound'
   | 'finalOutbound'
@@ -1146,9 +1152,41 @@ async function checkDnsUpstream(): Promise<void> {
         <section class="panel">
           <div class="panel-head">
             <span class="panel-title">内置规则</span>
-            <span class="panel-sub">规则集默认直连（DIRECT）/ 去广告 REJECT；每条规则的出口都可改选某个节点或节点组</span>
+            <span class="panel-sub">规则集默认直连（DIRECT）/ 去广告 REJECT / DoT 853 默认走代理；每条规则的出口都可改选某个节点或节点组</span>
           </div>
           <div class="rule-card-list">
+            <div v-if="profile.mode === 'rule'" class="rule-card" :class="{ 'is-off': !profile.dotProxy }">
+              <span class="rule-card-icon" aria-hidden="true"><Icon name="lock" :size="15" /></span>
+              <div class="rule-card-main">
+                <div class="rule-card-title">
+                  <ToggleSwitch
+                    :model-value="profile.dotProxy"
+                    label="DoT 853 走代理"
+                    title="把 DNS over TLS（TCP / UDP 853 端口）流量交给代理，避免直连超时"
+                    @update:model-value="setDot"
+                  />
+                  <span class="rule-code mono">port_range 853</span>
+                </div>
+                <div class="rule-card-desc">
+                  目标端口 853（DNS over TLS）的流量交给代理组；默认开启，国外 DoT 服务器（如 8.8.8.8:853、1.1.1.1:853）直连常被超时或阻断
+                </div>
+              </div>
+              <div class="rule-card-target">
+                <span class="rule-target-k">出口</span>
+                <Select
+                  input-id="builtin-dot-target"
+                  class="rule-target-select"
+                  :model-value="profile.dotOutbound"
+                  :options="targetOptions"
+                  option-label="label"
+                  option-value="value"
+                  :disabled="!profile.dotProxy"
+                  aria-label="DoT 853 规则的出口"
+                  @update:model-value="(v: string) => setBuiltinTarget('dotOutbound', v)"
+                />
+              </div>
+            </div>
+
             <div class="rule-card" :class="{ 'is-off': !profile.lanDirect }">
               <span class="rule-card-icon" aria-hidden="true"><Icon name="server" :size="15" /></span>
               <div class="rule-card-main">
@@ -1819,6 +1857,33 @@ async function checkDnsUpstream(): Promise<void> {
                 默认 {{ DNS_FOREIGN_DEFAULT }}（Cloudflare DoH），经代理组出站解析其余域名，避免 DNS 污染；建议填 IP 形式，如 https://8.8.8.8、tls://8.8.8.8，最多 {{ MAX_DNS_UPSTREAMS }} 个
               </span>
             </div>
+          </div>
+          <div class="dns-dot-note" role="note">
+            <div class="dns-dot-note-title">
+              <Icon name="lock" :size="14" />
+              为什么国外 DNS 需要「DoT 853 走代理」这条内置规则
+            </div>
+            <ul>
+              <li>
+                手机 / 电脑开启「私人 DNS（DNS over TLS，简称 DoT）」后，系统或 App 会把解析请求直接发往目标 DNS 的
+                <span class="mono">853</span> 端口（TCP / UDP），不经过本面板的 DNS 分流模块，因此需要路由规则单独接管。
+              </li>
+              <li>
+                国外 DoT 服务器（如 <span class="mono">8.8.8.8:853</span>、<span class="mono">1.1.1.1:853</span>、<span class="mono">dns.google:853</span>）在直连网络下经常超时、被阻断或被污染，表现为网页打不开、解析失败、App 提示无网络。
+              </li>
+              <li>
+                面板已内置规则「DoT 853 走代理」：匹配目标端口 <span class="mono">853</span>（<span class="mono">port_range 853</span>）的连接并交给
+                <span class="mono">proxy</span>（全球加速）节点组，<strong>规则模式下默认开启</strong>，可在上方「内置规则」卡片里关闭或改选其它节点 / 节点组；自定义规则优先于它匹配。
+              </li>
+              <li>
+                这条规则与上面的「国外 DNS」输入框互不影响：输入框里的 DoH 上游（默认 <span class="mono">{{ DNS_FOREIGN_DEFAULT }}</span>）通过 DNS 服务器的
+                <span class="mono">detour = proxy</span> 出站，负责面板 / 内核自身的域名解析；「DoT 853 走代理」负责设备上 App 自己发起的 DoT 连接，两者都经代理，缺一不可。
+              </li>
+              <li>
+                如果使用的 DoT 服务器不是 853 端口（例如自建 DoT 的 8853），请在上方「自定义规则」里另加一条「目标端口 / 范围」规则指向代理；
+                切到「全局代理」模式时所有流量已经走代理，切到「直连模式」时全部直连，这条内置规则只在规则模式下生效。
+              </li>
+            </ul>
           </div>
           <div class="field">
             <span class="field-label">默认 DNS（备用）</span>

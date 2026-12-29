@@ -5449,6 +5449,35 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
 .dns-row-del:disabled { opacity: .4; cursor: not-allowed; }
 .dns-list-foot { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin-top: 8px; }
 .dns-list-foot .field-hint { flex: 1 1 200px; min-width: 0; }
+/* Built-in DoT 853 note under the foreign DNS upstream field. */
+.dns-dot-note {
+  grid-column: 1 / -1;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 19px;
+  color: var(--muted);
+}
+.dns-dot-note-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-weight: 600;
+  color: var(--text);
+}
+.dns-dot-note ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.dns-dot-note li { overflow-wrap: anywhere; }
+.dns-dot-note .mono {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  color: var(--text);
+}
+.dns-dot-note strong { color: var(--text); }
 @media (max-width: 680px) {
   .dns-row-del { width: 44px; height: 44px; }
 }

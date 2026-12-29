@@ -42,6 +42,14 @@ pub const FALLBACK_INTERVAL: &str = "0";
 /// Previous default interval; migrated to `0` when opening an old policy.
 pub const LEGACY_FALLBACK_INTERVAL: &str = "3m";
 
+/// Built-in DoT rule shared with the web UI: target port 853 (DNS over TLS)
+/// goes to the proxy group. Part of the default policy and recognized by the
+/// simple rule profile (`client/src/api/simple.ts`).
+pub const DOT_RULE_NAME: &str = "内置·DoT 853 走代理";
+/// Canonical sing-box port range for DNS over TLS (sing-box 1.14+ requires
+/// `start:end`, see [`normalize_port_ranges`]).
+pub const DOT_PORT_RANGE: &str = "853:853";
+
 /// Bring a stored document up to the current schema. Returns whether anything
 /// changed, so `Store::open` only rewrites the file when it must.
 ///
@@ -102,6 +110,61 @@ fn migrate_legacy_fallback_settings(cfg: &mut PolicyConfig) -> bool {
         }
     }
     changed
+}
+
+/// Promote the old custom "port 853 → proxy" rule to the built-in DoT rule.
+///
+/// Earlier releases asked users to add a custom rule so DNS over TLS traffic
+/// (port 853) would use the proxy; it is now a built-in default
+/// (`内置·DoT 853 走代理`). Runs on every start (idempotent): a matching
+/// custom rule (single `port_range` 853, outbound `proxy`, not inverted) is
+/// renamed and moved to the top so it keeps matching first, duplicates are
+/// dropped, and the canonical `853:853` range is written.
+fn migrate_dot_proxy_rule(cfg: &mut PolicyConfig) -> bool {
+    let canonical = json!({ "port_range": [DOT_PORT_RANGE] });
+    let is_dot_port = |r: &Rule| -> bool {
+        let Some(obj) = r.conditions.as_object() else {
+            return false;
+        };
+        if obj.len() != 1 {
+            return false;
+        }
+        let Some(Value::Array(items)) = obj.get("port_range") else {
+            return false;
+        };
+        if items.len() != 1 {
+            return false;
+        }
+        matches!(items[0].as_str().map(str::trim), Some("853") | Some("853:853"))
+    };
+    let is_legacy = |r: &Rule| -> bool {
+        is_dot_port(r)
+            && !r.invert
+            && r.outbound == PROXY_GROUP
+            && r.name != DOT_RULE_NAME
+            && (r.name.starts_with("自定义·") || r.name.contains("DoT"))
+    };
+
+    if let Some(idx) = cfg.rules.iter().position(|r| r.name == DOT_RULE_NAME) {
+        let mut changed = false;
+        if cfg.rules[idx].conditions != canonical {
+            cfg.rules[idx].conditions = canonical;
+            changed = true;
+        }
+        let before = cfg.rules.len();
+        cfg.rules.retain(|r| r.name == DOT_RULE_NAME || !is_legacy(r));
+        return changed || cfg.rules.len() != before;
+    }
+    let Some(idx) = cfg.rules.iter().position(is_legacy) else {
+        return false;
+    };
+    let mut rule = cfg.rules.remove(idx);
+    rule.name = DOT_RULE_NAME.into();
+    rule.conditions = canonical;
+    rule.invert = false;
+    cfg.rules.retain(|r| !is_legacy(r));
+    cfg.rules.insert(0, rule);
+    true
 }
 
 /// True when a Go duration string is absent or zero (`0`, `0s`, `0m0s`).
@@ -610,6 +673,14 @@ impl Default for PolicyConfig {
                 },
             ],
             rules: vec![
+                Rule {
+                    id: new_id("rl"),
+                    name: DOT_RULE_NAME.into(),
+                    outbound: PROXY_GROUP.into(),
+                    conditions: json!({ "port_range": [DOT_PORT_RANGE] }),
+                    invert: false,
+                    enabled: true,
+                },
                 Rule {
                     id: new_id("rl"),
                     name: "私有网络直连".into(),
@@ -1507,6 +1578,9 @@ impl Store {
                 migrate_schema(&mut parsed);
             }
             if migrate_legacy_fallback_settings(&mut parsed) {
+                dirty = true;
+            }
+            if migrate_dot_proxy_rule(&mut parsed) {
                 dirty = true;
             }
             parsed.schema_version = SCHEMA_VERSION;
@@ -3083,6 +3157,65 @@ mod tests {
         let outbounds = out["outbounds"].as_array().unwrap();
         let compiled = outbounds.iter().find(|o| o["tag"] == FALLBACK_GROUP).unwrap();
         assert!(compiled.get("interval").is_none(), "zero interval must be omitted");
+    }
+
+    #[test]
+    fn default_policy_ships_builtin_dot_proxy_rule() {
+        let cfg = PolicyConfig::default();
+        let dot = cfg
+            .rules
+            .iter()
+            .find(|r| r.name == DOT_RULE_NAME)
+            .expect("built-in DoT rule");
+        assert_eq!(dot.outbound, PROXY_GROUP);
+        assert_eq!(dot.conditions, json!({ "port_range": [DOT_PORT_RANGE] }));
+        assert!(dot.enabled && !dot.invert);
+        assert!(validate(&cfg).is_empty(), "{:?}", validate(&cfg));
+
+        let out = compile_with(&cfg, vec![]);
+        let rules = out["route"]["rules"].as_array().unwrap();
+        let compiled = rules
+            .iter()
+            .find(|r| r["port_range"] == json!([DOT_PORT_RANGE]))
+            .expect("compiled DoT rule");
+        assert_eq!(compiled["outbound"], PROXY_GROUP);
+        assert_eq!(compiled["action"], "route");
+    }
+
+    #[test]
+    fn legacy_custom_dot_rule_is_migrated_to_builtin() {
+        let mut cfg = PolicyConfig::default();
+        cfg.rules.retain(|r| r.name != DOT_RULE_NAME);
+        cfg.rules.insert(
+            0,
+            Rule {
+                id: new_id("rl"),
+                name: "自定义·853".into(),
+                outbound: PROXY_GROUP.into(),
+                conditions: json!({ "port_range": ["853"] }),
+                invert: false,
+                enabled: true,
+            },
+        );
+        cfg.rules.push(Rule {
+            id: new_id("rl"),
+            name: "自定义·DoT 853 走代理".into(),
+            outbound: PROXY_GROUP.into(),
+            conditions: json!({ "port_range": ["853:853"] }),
+            invert: false,
+            enabled: true,
+        });
+        assert!(migrate_dot_proxy_rule(&mut cfg));
+        let dot: Vec<&Rule> = cfg.rules.iter().filter(|r| r.name == DOT_RULE_NAME).collect();
+        assert_eq!(dot.len(), 1, "exactly one built-in rule");
+        assert_eq!(cfg.rules[0].name, DOT_RULE_NAME, "moved to the top");
+        assert_eq!(cfg.rules[0].conditions, json!({ "port_range": [DOT_PORT_RANGE] }));
+        assert!(
+            !cfg.rules.iter().any(|r| r.name.starts_with("自定义·")),
+            "duplicate custom DoT rules removed"
+        );
+        assert!(!migrate_dot_proxy_rule(&mut cfg), "migration is idempotent");
+        assert!(validate(&cfg).is_empty(), "{:?}", validate(&cfg));
     }
 
     #[test]
