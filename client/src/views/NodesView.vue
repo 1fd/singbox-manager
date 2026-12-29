@@ -56,6 +56,7 @@ async function load(): Promise<void> {
   try {
     policy.value = await fetchPolicy()
     subs.value = await listSubscriptions(policy.value)
+    pruneDelayMaps()
     error.value = ''
   } catch (e) {
     error.value = getErrorMessage(e)
@@ -527,12 +528,64 @@ async function submitEdit(): Promise<void> {
 /* ------------------------------ node actions ----------------------------- */
 type DelayMap = Record<string, number | null | 'testing'>
 
+const DELAYS_KEY = 'sb.node.delays'
+const FB_DELAYS_KEY = 'sb.node.fbDelays'
+
+/** Restore the last measured readings so a page refresh / navigation keeps
+ *  the latency labels instead of showing “未测速” until the next probe. */
+function loadDelayMap(key: string): DelayMap {
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const out: DelayMap = {}
+    for (const [tag, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v)) out[tag] = v
+      else if (v === null) out[tag] = null
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function saveDelayMap(key: string, map: DelayMap): void {
+  try {
+    const clean: Record<string, number | null> = {}
+    for (const [tag, v] of Object.entries(map)) {
+      if (typeof v === 'number' && Number.isFinite(v)) clean[tag] = v
+      else if (v === null) clean[tag] = null
+    }
+    window.localStorage.setItem(key, JSON.stringify(clean))
+  } catch {
+    /* storage unavailable — readings stay in memory only */
+  }
+}
+
+/** Drop persisted readings for nodes/groups that no longer exist. */
+function pruneDelayMaps(): void {
+  const p = policy.value
+  if (!p) return
+  const known = new Set<string>([
+    ...(p.nodes ?? []).map((n) => n.tag),
+    ...(p.groups ?? []).map((g) => g.tag),
+  ])
+  const prune = (key: string, map: DelayMap): DelayMap => {
+    const next: DelayMap = {}
+    for (const [tag, v] of Object.entries(map)) if (known.has(tag)) next[tag] = v
+    if (Object.keys(next).length !== Object.keys(map).length) saveDelayMap(key, next)
+    return next
+  }
+  delays.value = prune(DELAYS_KEY, delays.value)
+  fbDelays.value = prune(FB_DELAYS_KEY, fbDelays.value)
+}
+
 /** Per-node latency readings (node list + proxy group cards). */
-const delays = ref<DelayMap>({})
+const delays = ref<DelayMap>(loadDelayMap(DELAYS_KEY))
 /** Fallback member readings measured with the Fallback group's own probe URL.
  *  Kept separate so ranking inside `Fallback` never depends on measurements
  *  taken from the `proxy` group or the node list. */
-const fbDelays = ref<DelayMap>({})
+const fbDelays = ref<DelayMap>(loadDelayMap(FB_DELAYS_KEY))
 
 async function testDelay(
   tag: string,
@@ -541,6 +594,7 @@ async function testDelay(
   map: 'node' | 'fallback' = 'node',
 ): Promise<void> {
   const target = map === 'fallback' ? fbDelays : delays
+  const storageKey = map === 'fallback' ? FB_DELAYS_KEY : DELAYS_KEY
   target.value = { ...target.value, [tag]: 'testing' }
   try {
     const res = await runtimeApi.delay(tag, url || undefined, url ? 8000 : undefined)
@@ -548,6 +602,8 @@ async function testDelay(
   } catch (e) {
     target.value = { ...target.value, [tag]: null }
     if (!silent) toast.error(`测速失败：${getErrorMessage(e)}`)
+  } finally {
+    saveDelayMap(storageKey, target.value)
   }
 }
 

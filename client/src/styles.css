@@ -6175,8 +6175,8 @@ button.cm-node:hover { border-color: color-mix(in srgb, var(--text) 30%, var(--b
 }
 .node-group-card.is-over .group-drop-zone,
 .group-drop-zone.is-over { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-.node-row[draggable="true"] { cursor: grab; }
-.node-row.dragging { opacity: .55; }
+.node-row[draggable="true"] { cursor: default; }
+.node-row.dragging { opacity: .55; cursor: grabbing; }
 .skeleton-card { gap: 10px; }
 
 
