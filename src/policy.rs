@@ -1071,6 +1071,40 @@ fn merge_extra(target: &mut Map<String, Value>, extra: &Value) {
     }
 }
 
+/// sing-box rejects `port_range` / `source_port_range` entries that are not a
+/// `start:end` pair ("bad port range: 853"). Users type bare ports (`853`) or
+/// open-ended ranges (`:3000`, `4000:`), so normalize those before emitting
+/// the rule. Already-valid ranges pass through untouched.
+fn normalize_port_ranges(o: &mut Map<String, Value>) {
+    for key in ["port_range", "source_port_range"] {
+        let Some(Value::Array(items)) = o.get(key).cloned() else {
+            continue;
+        };
+        let mut out: Vec<Value> = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(raw) = item.as_str() else { continue };
+            let s = raw.trim();
+            if s.is_empty() {
+                continue;
+            }
+            let norm = match s.split_once(':') {
+                Some((a, b)) => {
+                    let a = if a.trim().is_empty() { "0" } else { a.trim() };
+                    let b = if b.trim().is_empty() { "65535" } else { b.trim() };
+                    format!("{a}:{b}")
+                }
+                None => format!("{s}:{s}"),
+            };
+            out.push(Value::String(norm));
+        }
+        if out.is_empty() {
+            o.remove(key);
+        } else {
+            o.insert(key.into(), Value::Array(out));
+        }
+    }
+}
+
 fn empty_to_none(s: &str) -> Option<String> {
     (!s.trim().is_empty()).then(|| s.trim().to_string())
 }
@@ -1196,6 +1230,7 @@ pub fn compile_with(cfg: &PolicyConfig, rule_sets: Vec<Value>) -> Value {
     for r in cfg.rules.iter().filter(|r| r.enabled) {
         let mut o = Map::new();
         merge_extra(&mut o, &crate::compat::migrate_legacy_conditions(&r.conditions));
+        normalize_port_ranges(&mut o);
         // 1.11+ makes `action` explicit; `outbound` alone is deprecated.
         if r.outbound == "block" || block_tags.contains(&r.outbound.as_str()) {
             o.insert("action".into(), json!("reject"));
@@ -1218,6 +1253,7 @@ pub fn compile_with(cfg: &PolicyConfig, rule_sets: Vec<Value>) -> Value {
         .map(|r| {
             let mut o = Map::new();
             merge_extra(&mut o, &crate::compat::migrate_legacy_conditions(&r.conditions));
+            normalize_port_ranges(&mut o);
             o.insert("server".into(), Value::String(r.server.clone()));
             if r.invert {
                 o.insert("invert".into(), Value::Bool(true));
@@ -3139,6 +3175,29 @@ mod tests {
             .find(|r| r["domain_suffix"] == json!(["example.net"]))
             .expect("rule targeting group");
         assert_eq!(fb["outbound"], FALLBACK_GROUP);
+    }
+
+    #[test]
+    fn port_range_values_are_normalized_for_sing_box() {
+        let mut cfg = PolicyConfig::default();
+        cfg.rules.insert(
+            0,
+            Rule {
+                id: new_id("rl"),
+                name: "自定义·DoT".into(),
+                outbound: "direct".into(),
+                conditions: json!({ "port_range": ["853", ":3000", "4000:", "1000:2000"] }),
+                invert: false,
+                enabled: true,
+            },
+        );
+        let out = compile_with(&cfg, vec![]);
+        let rules = out["route"]["rules"].as_array().unwrap();
+        let dot = rules
+            .iter()
+            .find(|r| r["outbound"] == "direct" && r.get("port_range").is_some())
+            .expect("port_range rule");
+        assert_eq!(dot["port_range"], json!(["853:853", "0:3000", "4000:65535", "1000:2000"]));
     }
 
     #[test]

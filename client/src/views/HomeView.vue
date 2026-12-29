@@ -166,6 +166,23 @@ async function reload(): Promise<void> {
   }
 }
 
+/** Page load / refresh only restores the last cached latency readings; it
+ *  never starts a probe round. Latency probing stays on the strip's own timer
+ *  and refresh button so the page refresh and latency refresh are separate. */
+async function initLatency(): Promise<void> {
+  try {
+    const res = await runtimeApi.latency()
+    if (!latencyAlive) return
+    if (res.targets?.length) latencyTargets.value = res.targets
+    if (res.latency) latencyBlock.value = res.latency
+  } catch {
+    /* keep whatever the overview snapshot carried */
+  }
+  if (!latencyAlive) return
+  if (!latencyBlock.value && latencyInterval.value > 0) void refreshLatency(false)
+  else armLatencyTimer()
+}
+
 onMounted(() => {
   latencyAlive = true
   void reload()
@@ -183,8 +200,7 @@ onMounted(() => {
     if (!logPaused.value && document.visibilityState === 'visible') void loadLogs()
   }, 3000)
   latencyInterval.value = readLatencyInterval()
-  armLatencyTimer()
-  void refreshLatency(false)
+  void initLatency()
 })
 onUnmounted(() => {
   // Stop the latency poller for good: an in-flight refresh must not re-arm the
@@ -523,13 +539,52 @@ function connRule(c: ConnectionRow): string {
   const base = rule === 'default' ? '默认规则' : rule
   return payload ? `${base} · ${payload}` : base
 }
-function connChain(c: ConnectionRow): string {
-  return c.chains?.length ? c.chains.join(' → ') : '—'
-}
 function connBlocked(c: ConnectionRow): boolean {
   const rule = (c.rule || '').toLowerCase()
   if (rule === 'reject' || rule === 'block' || rule === 'reject-drop') return true
   return (c.chains ?? []).some((x) => ['block', 'reject', 'reject-drop'].includes(x.toLowerCase()))
+}
+/** Host part of a connection: the sniffed domain, or the destination IP. */
+function connHost(c: ConnectionRow): string {
+  if (c.host) return c.host
+  const dest = (c.destination || '').trim()
+  if (dest.startsWith('[')) {
+    const end = dest.indexOf(']')
+    return end > 0 ? dest.slice(1, end) : dest
+  }
+  const i = dest.lastIndexOf(':')
+  return i > 0 ? dest.slice(0, i) : dest
+}
+/** Destination port (`:443`, `8.1.2.3:443` or `[v6]:443`). */
+function connPort(c: ConnectionRow): string {
+  const m = (c.destination || '').match(/:(\d+)$/)
+  return m ? m[1] : ''
+}
+/** Short rule name: strips sing-box's `rule_set=x => route(y)` debug suffix. */
+function connRuleLabel(c: ConnectionRow): string {
+  const rule = (c.rule || '').trim()
+  const m = rule.match(/^rule_set=(.+?)\s*=>/i)
+  if (m) return m[1].trim()
+  if (!rule || rule === 'default') return '默认规则'
+  if (rule === 'final') return '默认 final'
+  return rule.split(/\s*=>\s*/)[0]
+}
+/** Short outbound label: 直连 / 代理 / 拦截 / node tag. */
+function connOutboundLabel(c: ConnectionRow): string {
+  const chains = (c.chains ?? []).filter(Boolean)
+  const last = (chains[chains.length - 1] || '').toLowerCase()
+  if (['block', 'reject', 'reject-drop'].includes(last)) return '拦截'
+  if (last === 'direct') return '直连'
+  if (last === 'proxy') return '代理'
+  if (chains.length) return chains[chains.length - 1]
+  const m = (c.rule || '').match(/=>\s*route\(([^)]+)\)/i)
+  return m ? m[1] : '—'
+}
+/** Full rule + chain for the tooltip. */
+function connDetail(c: ConnectionRow): string {
+  const parts = [connRule(c)]
+  if (c.chains?.length) parts.push(c.chains.join(' → '))
+  return parts.join(' · ')
 }
 
 /* ------------------------------ network latency --------------------------- */
@@ -998,7 +1053,7 @@ async function saveLatencyEditor(): Promise<void> {
           <span class="sr-only">{{ latencyTitle(item) }}</span>
         </div>
       </div>
-      <div v-else class="latency-empty">正在等待第一次测速…</div>
+      <div v-else class="latency-empty">暂无测速数据，点击刷新或开启自动测速</div>
     </section>
 
     <!-- MaoFan 风格总览：KPI 四卡（图标 + 标签 + 大数值，尽量少字） -->
@@ -1256,18 +1311,21 @@ async function saveLatencyEditor(): Promise<void> {
             >
               <div v-for="c in visibleConnections" :key="c.id" class="conn-row" :class="{ blocked: connBlocked(c) }">
                 <div class="conn-line conn-line-1">
-                  <span class="conn-host" :title="c.host || c.destination">{{ c.host || c.destination }}</span>
+                  <span class="conn-host" :title="c.host || c.destination">{{ connHost(c) }}</span>
+                  <span v-if="connPort(c)" class="conn-port mono">:{{ connPort(c) }}</span>
+                  <span class="spacer"></span>
                   <span class="conn-net">{{ (c.network || 'tcp').toUpperCase() }}</span>
-                  <span class="conn-rate down">↓ {{ fmtRate(c.download_rate ?? 0) }}</span>
-                  <span class="conn-rate up">↑ {{ fmtRate(c.upload_rate ?? 0) }}</span>
+                  <span class="conn-rate down" :class="{ zero: !(c.download_rate ?? 0) }">↓ {{ fmtRate(c.download_rate ?? 0) }}</span>
+                  <span class="conn-rate up" :class="{ zero: !(c.upload_rate ?? 0) }">↑ {{ fmtRate(c.upload_rate ?? 0) }}</span>
                 </div>
                 <div class="conn-line conn-line-2">
-                  <span class="conn-dest mono" :title="c.destination">{{ c.host ? c.destination : 'IP 直连' }}</span>
-                  <span class="conn-rule" :title="connRule(c)">{{ connRule(c) }}</span>
-                  <span class="conn-chain mono" :title="connChain(c)">{{ connChain(c) }}</span>
-                </div>
-                <div class="conn-line conn-line-3">
-                  <span class="conn-total">累计 ↓ {{ fmtBytes(c.download) }} · ↑ {{ fmtBytes(c.upload) }}</span>
+                  <span class="conn-route" :title="connDetail(c)">
+                    <span class="conn-chip conn-chip-rule">{{ connRuleLabel(c) }}</span>
+                    <span class="conn-arrow" aria-hidden="true">→</span>
+                    <span class="conn-chip conn-chip-out">{{ connOutboundLabel(c) }}</span>
+                  </span>
+                  <span class="spacer"></span>
+                  <span class="conn-total" :title="`累计 ↓ ${fmtBytes(c.download)} · ↑ ${fmtBytes(c.upload)}`">↓ {{ fmtBytes(c.download) }} · ↑ {{ fmtBytes(c.upload) }}</span>
                 </div>
               </div>
               <div v-if="!visibleConnections.length" class="conn-empty">{{ connsError || '暂无活动连接' }}</div>

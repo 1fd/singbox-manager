@@ -335,7 +335,7 @@ export const RULE_REFERENCE: RefSection[] = [
       },
     ],
     notes: [
-      'port_range 示例："1000:2000" 表示 1000–2000，":3000" 表示 0–3000，"4000:" 表示 4000 及以上，单独 "443" 等价于 port 443。',
+      'port_range 示例："1000:2000" 表示 1000–2000，":3000" 表示 0–3000，"4000:" 表示 4000 及以上；单独 "443" 会规范化为 "443:443" 再写入配置（sing-box 要求起止格式）。',
       'process_* / package_* / user* 仅在对应平台可用（Linux / Windows / macOS / Android），路由器上的透明代理通常匹配不到进程信息。',
     ],
   },

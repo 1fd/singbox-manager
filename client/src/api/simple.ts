@@ -840,6 +840,25 @@ function isBuiltinRule(r: RuleItem): boolean {
 }
 
 /** Read the simple profile out of a stored policy. */
+/** sing-box requires `port_range` entries to be `start:end`; turn the short
+ *  forms the UI accepts (`853`, `:3000`, `4000:`) into that shape. */
+export function portRangeForKernel(raw: string): string {
+  const s = raw.trim()
+  if (!s) return s
+  if (s.includes(':')) {
+    const [a, b] = s.split(':')
+    return `${a.trim() || '0'}:${b.trim() || '65535'}`
+  }
+  return `${s}:${s}`
+}
+
+/** Show `853:853` (the canonical single-port range) as `853` again. */
+function displayPortValue(kind: string, raw: string): string {
+  if (kind !== 'port_range' && kind !== 'source_port_range') return raw
+  const m = raw.trim().match(/^(\d+):(\d+)$/)
+  return m && m[1] === m[2] ? m[1] : raw
+}
+
 export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
   const rules = policy.rules ?? []
   const valid = outboundTags(policy)
@@ -895,7 +914,7 @@ export function parseRuleProfile(policy: PolicyConfig): RuleProfile {
               Array.isArray(list) &&
               list.length === 1 &&
               typeof list[0] === 'string'
-            ? { id: r.id, kind, value: list[0] as string, action: r.outbound }
+            ? { id: r.id, kind, value: displayPortValue(kind, list[0] as string), action: r.outbound }
             : null
         : null
     if (simple) custom.push(simple)
@@ -946,11 +965,12 @@ export function buildRules(
     const value = c.value.trim()
     if (c.kind !== 'ip_is_private' && !value) continue
     const isPrivate = c.kind === 'ip_is_private'
+    const stored = c.kind === 'port_range' || c.kind === 'source_port_range' ? portRangeForKernel(value) : value
     rules.push({
       id: c.id || rid('rl'),
       name: `自定义·${isPrivate ? '私有地址' : value}`,
       outbound: target(c.action, PROXY_GROUP),
-      conditions: isPrivate ? { ip_is_private: true } : { [c.kind]: [value] },
+      conditions: isPrivate ? { ip_is_private: true } : { [c.kind]: [stored] },
       invert: false,
       enabled: true,
     })

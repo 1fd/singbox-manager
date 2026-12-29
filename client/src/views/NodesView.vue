@@ -897,7 +897,7 @@ async function applyAfterChange(reason: string): Promise<void> {
     <div class="page-head">
       <div>
         <h1>节点</h1>
-        <div class="sub">点击节点组卡片即可设为当前节点并刷新延迟；Fallback 按延迟最低选择最快节点；点击节点列表中的延迟可单独测速，右上角刷新测全部节点；节点可拖进上方节点组</div>
+        <div class="sub">点击节点组卡片即可设为当前节点并刷新延迟；Fallback 按延迟最低选择最快节点；点击节点列表中的延迟可单独测速；节点可拖进上方节点组</div>
       </div>
       <span class="spacer"></span>
       <div class="page-meta">
@@ -905,12 +905,12 @@ async function applyAfterChange(reason: string): Promise<void> {
       </div>
       <Button
         class="btn btn-sm page-refresh"
-        :loading="refreshingAll"
-        :disabled="refreshingAll || loading"
-        title="刷新全部节点的延迟"
-        @click="refreshAllDelays"
+        :loading="loading"
+        :disabled="loading"
+        title="刷新页面数据（节点、节点组与订阅）"
+        @click="load"
       >
-        <Icon v-if="!refreshingAll" name="refresh" :size="14" />
+        <Icon v-if="!loading" name="refresh" :size="14" />
         刷新
       </Button>
     </div>
@@ -1073,6 +1073,17 @@ async function applyAfterChange(reason: string): Promise<void> {
       <div class="panel-head">
         <span class="panel-title">节点列表</span>
         <span class="panel-sub">{{ nodes.length }} 个节点<span v-if="nodeSourceCounts.manual"> · 手动 {{ nodeSourceCounts.manual }}</span><span v-if="nodeSourceCounts.sub"> · 订阅 {{ nodeSourceCounts.sub }}</span> · 可拖动到节点组</span>
+        <span class="spacer"></span>
+        <Button
+          class="btn btn-sm"
+          :loading="refreshingAll"
+          :disabled="refreshingAll || !nodes.length"
+          title="刷新全部节点的延迟（不重新加载页面）"
+          @click="refreshAllDelays"
+        >
+          <Icon v-if="!refreshingAll" name="refresh" :size="13" />
+          刷新延迟
+        </Button>
       </div>
       <div v-if="loading && !loaded" class="node-list" aria-hidden="true">
         <div v-for="i in 3" :key="i" class="node-row skeleton-row">
