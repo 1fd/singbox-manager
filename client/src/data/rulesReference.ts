@@ -92,12 +92,12 @@ export const RULE_REFERENCE: RefSection[] = [
       },
       {
         title: '默认预设规则集（Loyalsoldier Surge 规则集，下载后自动转换）',
-        desc: '首次启动自动添加到自定义规则集列表并启用；在线更新时下载原始 .txt 并转换为 sing-box 源规则集（.json），删除后可在「规则集与在线更新」里用表单重新添加（标签如 loyalsoldier-proxy，格式选 Surge 自动转换）。',
+        desc: '首次启动自动添加到自定义规则集列表并启用；在线更新时下载原始 .txt 并转换为 sing-box 源规则集（.json），删除后可在「规则集与在线更新」里用表单重新添加（标签如 proxy，格式选 Surge 自动转换）。',
         rows: [
-          { name: 'loyalsoldier-proxy', field: 'proxy.txt', value: '代理域名列表', desc: 'Loyalsoldier 代理域名列表（DOMAIN / DOMAIN-SUFFIX 等），可在自定义规则里按「规则集标签」引用并指定出口。' },
-          { name: 'loyalsoldier-icloud', field: 'icloud.txt', value: 'iCloud 域名列表', desc: 'iCloud 相关域名列表。' },
-          { name: 'loyalsoldier-gfw', field: 'gfw.txt', value: 'GFWList 域名列表', desc: 'GFWList 域名列表。' },
-          { name: 'loyalsoldier-telegram', field: 'telegramcidr.txt', value: 'Telegram 列表', desc: 'Telegram IP 段（IP-CIDR），转换为源规则集里的 ip_cidr。' },
+          { name: 'proxy', field: 'proxy.txt', value: '代理域名列表', desc: 'Loyalsoldier 代理域名列表（DOMAIN / DOMAIN-SUFFIX 等），可在自定义规则里按「规则集标签」引用并指定出口。' },
+          { name: 'icloud', field: 'icloud.txt', value: 'iCloud 域名列表', desc: 'iCloud 相关域名列表。' },
+          { name: 'gfw', field: 'gfw.txt', value: 'GFWList 域名列表', desc: 'GFWList 域名列表。' },
+          { name: 'telegram', field: 'telegramcidr.txt', value: 'Telegram 列表', desc: 'Telegram IP 段（IP-CIDR），转换为源规则集里的 ip_cidr。' },
         ],
       },
       {

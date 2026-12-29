@@ -36,49 +36,81 @@ pub const BUILTIN_RULESETS: &[(&str, &str)] = &[
 /// `data/rulesets.json` so they show up ready to reference from custom rules;
 /// the UI offers the same list (`DEFAULT_RULESET_PRESETS` in
 /// `client/src/api/simple.ts`) so a deleted preset can be added back.
+/// Tags carry no vendor prefix: `proxy`, `icloud`, `gfw`, `telegram`.
 pub const DEFAULT_RULESET_PRESETS: &[(&str, &str, &str)] = &[
     (
-        "loyalsoldier-proxy",
+        "proxy",
         "代理域名列表（proxy）",
         "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/proxy.txt",
     ),
     (
-        "loyalsoldier-icloud",
+        "icloud",
         "iCloud 域名列表（icloud）",
         "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/icloud.txt",
     ),
     (
-        "loyalsoldier-gfw",
+        "gfw",
         "GFWList 域名列表（gfw）",
         "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/gfw.txt",
     ),
     (
-        "loyalsoldier-telegram",
+        "telegram",
         "Telegram 列表（telegramcidr）",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/telegramcidr.txt",
+    ),
+];
+
+/// Tags earlier releases gave the same Loyalsoldier presets
+/// (`loyalsoldier-proxy`, `loyalsoldier-icloud`, ...). Kept only for
+/// [`repair_policy_references`]: custom rules still pointing at one of these
+/// names are rewritten to the tag the matching rule-set now uses.
+pub const LEGACY_RULESET_PRESETS: &[(&str, &str)] = &[
+    (
+        "loyalsoldier-proxy",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/proxy.txt",
+    ),
+    (
+        "loyalsoldier-icloud",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/icloud.txt",
+    ),
+    (
+        "loyalsoldier-gfw",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/gfw.txt",
+    ),
+    (
+        "loyalsoldier-telegram",
         "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/telegramcidr.txt",
     ),
 ];
 
 /// Repair rule references left behind by renamed default presets.
 ///
-/// The Loyalsoldier presets were originally tagged `loyalsoldier-proxy`,
-/// `loyalsoldier-icloud`, ...; a user who edits the tag (e.g. to `proxy`) used
-/// to leave custom rules pointing at the old tag, so the rules page and the
-/// rule-set list no longer showed the same names. When a rule-set with the
-/// preset URL exists under a different tag, rewrite the policy's `rule_set`
-/// references to that current tag.
+/// Two cases are handled: rules pointing at an earlier preset tag
+/// (`loyalsoldier-proxy`, ...) while the rule-set was renamed (e.g. to
+/// `proxy`), and rules pointing at the current preset tag while an older
+/// install still keeps the legacy tag. In both cases the reference is rewritten
+/// to whatever tag the rule-set with the matching preset URL currently uses, so
+/// the rules page and the rule-set list always show the same names.
 pub fn repair_policy_references(state: &crate::state::AppState) {
     let items = state.rulesets.list();
     let mut renames: Vec<(String, String)> = Vec::new();
-    for (old_tag, _name, url) in DEFAULT_RULESET_PRESETS {
+    let consider = |old_tag: &str, url: &str, renames: &mut Vec<(String, String)>| {
         if items.iter().any(|i| i.tag.eq_ignore_ascii_case(old_tag)) {
-            continue;
+            return;
         }
-        if let Some(cur) = items.iter().find(|i| i.url.trim() == *url) {
-            if !cur.tag.eq_ignore_ascii_case(old_tag) {
-                renames.push(((*old_tag).to_string(), cur.tag.clone()));
+        if let Some(cur) = items.iter().find(|i| i.url.trim() == url) {
+            if !cur.tag.eq_ignore_ascii_case(old_tag)
+                && !renames.iter().any(|(old, _)| old.eq_ignore_ascii_case(old_tag))
+            {
+                renames.push((old_tag.to_string(), cur.tag.clone()));
             }
         }
+    };
+    for (tag, _name, url) in DEFAULT_RULESET_PRESETS {
+        consider(tag, url, &mut renames);
+    }
+    for (tag, url) in LEGACY_RULESET_PRESETS {
+        consider(tag, url, &mut renames);
     }
     if renames.is_empty() {
         return;
@@ -214,7 +246,10 @@ impl Store {
         let seeded_now = !persisted.presets_seeded;
         if seeded_now {
             for (tag, name, url) in DEFAULT_RULESET_PRESETS {
-                if items.iter().any(|i| i.tag.eq_ignore_ascii_case(tag)) {
+                if items
+                    .iter()
+                    .any(|i| i.tag.eq_ignore_ascii_case(tag) || i.url.trim() == *url)
+                {
                     continue;
                 }
                 items.push(CustomRuleSet {

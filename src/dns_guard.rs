@@ -7,9 +7,10 @@
 //! seconds, and after a couple of consecutive failures the guard repoints the
 //! domestic split rule / `final_dns` to the next healthy domestic server, or
 //! to the built-in `default` fallback when none answers. Foreign DoH servers
-//! are probed through the local mixed proxy; if the active one fails and a
-//! backup answers, the foreign rule is repointed. When the primary recovers
-//! it switches back after a few good probes.
+//! are probed through the kernel's own path for them (their `detour`
+//! outbound, normally the proxy group) with a Clash API delay request; if the
+//! active one fails and a backup answers, the foreign rule is repointed. When
+//! the primary recovers it switches back after a few good probes.
 //!
 //! The guard only touches the domestic/foreign split rules and a domestic
 //! `final_dns`; it skips while another task is running and reverts its own
@@ -36,6 +37,8 @@ const FAIL_THRESHOLD: u32 = 2;
 const RECOVER_THRESHOLD: u32 = 3;
 /// Per-probe network timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Clash API delay budget for probing a foreign DoH server.
+const PROBE_FOREIGN_TIMEOUT_MS: u64 = 4000;
 /// Domain queried by the probe (A record).
 const PROBE_DOMAIN: &str = "www.baidu.com";
 /// Foreign probe domain (through the proxy); reachable via any healthy proxy.
@@ -295,8 +298,8 @@ impl DnsGuard {
                 .find(|d| d.tag == active_for_tag)
                 .or_else(|| foreign.iter().find(|d| d.tag == FOREIGN_PRIMARY_TAG))
                 .cloned();
-            if let (Some(server), Some(port)) = (watched_for, mixed_port(&cfg)) {
-                match probe_foreign(&server, port).await {
+            if let Some(server) = watched_for {
+                match probe_foreign(state, &server).await {
                     Ok(()) => {
                         inner.status.foreign_healthy = Some(true);
                         inner.status.foreign_failures = 0;
@@ -327,7 +330,7 @@ impl DnsGuard {
                                 if cand.tag == active_for_tag || !is_foreign_probeable(cand) {
                                     continue;
                                 }
-                                if probe_foreign(cand, port).await.is_ok() {
+                                if probe_foreign(state, cand).await.is_ok() {
                                     next = Some(cand.tag.clone());
                                     break;
                                 }
@@ -430,11 +433,10 @@ fn sync_status(st: &mut GuardStatus, cfg: &PolicyConfig, real: bool) {
     }
     st.foreign = f_upstream;
     // Only probe foreign upstreams when a backup exists — probing the single
-    // default foreign DoH every tick would spawn curl for no benefit.
-    st.foreign_probe_supported = real
-        && foreign.len() > 1
-        && mixed_port(cfg).is_some()
-        && f_watched.map(is_foreign_probeable).unwrap_or(false);
+    // default foreign DoH every tick would add Clash API requests for no
+    // benefit.
+    st.foreign_probe_supported =
+        real && foreign.len() > 1 && f_watched.map(is_foreign_probeable).unwrap_or(false);
     st.foreign_degraded = f_tag != FOREIGN_PRIMARY_TAG;
 }
 
@@ -547,15 +549,6 @@ fn foreign_active_tag(cfg: &PolicyConfig) -> String {
         return r.server.clone();
     }
     FOREIGN_PRIMARY_TAG.to_string()
-}
-
-/// Port of the enabled mixed inbound (used as the local SOCKS5/HTTP proxy for
-/// probing foreign DoH servers).
-fn mixed_port(cfg: &PolicyConfig) -> Option<u16> {
-    cfg.inbounds
-        .iter()
-        .find(|i| i.enabled && i.kind == "mixed" && i.listen_port > 0)
-        .map(|i| i.listen_port)
 }
 
 /// Repoint the domestic route (`final_dns` when it is domestic, plus the CN
@@ -833,56 +826,65 @@ async fn probe_upstream(d: &DnsServer) -> Result<(), String> {
     }
 }
 
-/// Probe a foreign DoH server through the local mixed proxy with curl.
-async fn probe_foreign(d: &DnsServer, proxy_port: u16) -> Result<(), String> {
-    let target = crate::compat::parse_dns_address(&d.kind, &d.server);
-    if !is_foreign_probeable(d) {
-        return Err("不支持自动检测该国外 DNS 协议".into());
+/// Detour outbound a foreign DNS server actually dials through: its own
+/// `detour` when set (normally the `proxy` group), otherwise `direct`.
+fn foreign_detour(d: &DnsServer) -> String {
+    match d.detour.trim() {
+        "" | "direct" => "direct".to_string(),
+        other => other.to_string(),
     }
-    let host = target.server.trim().trim_start_matches('[').trim_end_matches(']');
+}
+
+/// DoH URL used to probe a foreign server: its configured host, port and path
+/// with a small A query for [`PROBE_FOREIGN_DOMAIN`].
+fn foreign_probe_url(d: &DnsServer) -> Option<String> {
+    let target = crate::compat::parse_dns_address(&d.kind, &d.server);
+    let host = target
+        .server
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    if host.is_empty() {
+        return None;
+    }
     let host = if host.contains(':') {
         format!("[{host}]")
     } else {
-        host.to_string()
+        host
     };
-    let port = target
-        .port
-        .map(|p| format!(":{p}"))
-        .unwrap_or_default();
+    let port = target.port.map(|p| format!(":{p}")).unwrap_or_default();
     let path = target.path.unwrap_or_else(|| "/dns-query".into());
-    let url = format!("https://{host}{port}{path}?name={PROBE_FOREIGN_DOMAIN}&type=A");
-    let proxy = format!("socks5h://127.0.0.1:{proxy_port}");
-    let out = timeout(
-        Duration::from_secs(4),
-        tokio::process::Command::new("curl")
-            .args([
-                "-fsS",
-                "--max-time",
-                "3",
-                "-x",
-                &proxy,
-                "-H",
-                "accept: application/dns-json",
-                &url,
-            ])
-            .output(),
-    )
-    .await
-    .map_err(|_| "国外 DNS 探测超时".to_string())?
-    .map_err(|e| format!("无法执行 curl：{e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "国外 DNS 探测失败：{}",
-            err.trim().chars().take(120).collect::<String>()
-        ));
+    let scheme = if target.kind == "http" { "http" } else { "https" };
+    Some(format!(
+        "{scheme}://{host}{port}{path}?name={PROBE_FOREIGN_DOMAIN}&type=A"
+    ))
+}
+
+/// Probe a foreign DoH server through the same outbound sing-box uses for it
+/// (the server's `detour`, usually the `proxy` group) via the Clash API delay
+/// endpoint.
+///
+/// The previous implementation sent the request through the local mixed
+/// inbound and let the route rules decide. With rule mode the final outbound
+/// is `direct`, so a bare-IP URL such as `https://1.1.1.1/dns-query` matched
+/// no domain rule, fell through to `direct` and timed out even though the DoH
+/// server was perfectly reachable over the proxy — logging
+/// `open connection to 1.1.1.1:443 using outbound/direct: i/o timeout` and
+/// falsely reporting the foreign DNS as failing. The Clash API delay probe
+/// dials the outbound directly, bypassing the route rules.
+async fn probe_foreign(state: &AppState, d: &DnsServer) -> Result<(), String> {
+    if !is_foreign_probeable(d) {
+        return Err("不支持自动检测该国外 DNS 协议".into());
     }
-    let body = String::from_utf8_lossy(&out.stdout);
-    if body.contains("\"Answer\"") || body.contains("\"Status\":0") || body.contains("\"Status\": 0") {
-        Ok(())
-    } else {
-        Err("国外 DNS 未返回解析结果".into())
-    }
+    let url = foreign_probe_url(d).ok_or_else(|| "国外 DNS 地址为空".to_string())?;
+    let detour = foreign_detour(d);
+    state
+        .runtime
+        .probe(&detour, &url, PROBE_FOREIGN_TIMEOUT_MS)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("国外 DNS 探测失败：{}", e.chars().take(160).collect::<String>()))
 }
 
 async fn resolve_target(host: &str, port: u16) -> Result<SocketAddr, String> {
@@ -965,6 +967,37 @@ mod tests {
     fn describe_reconstructs_scheme_host_port() {
         assert_eq!(describe_server(&server("local", "udp", "udp://127.0.0.1:5353")), "udp://127.0.0.1:5353");
         assert_eq!(describe_server(&server("local", "udp", "223.5.5.5")), "udp://223.5.5.5");
+    }
+
+    #[test]
+    fn foreign_probe_uses_server_url_and_detour() {
+        // Bare IPv4 DoH (the default foreign upstream) keeps its IP host.
+        let d = server("remote", "https", "1.1.1.1");
+        assert_eq!(
+            foreign_probe_url(&d).as_deref(),
+            Some("https://1.1.1.1/dns-query?name=www.google.com&type=A")
+        );
+        // Hostname with explicit port and path.
+        let d = server("remote", "https", "https://dns.google:8443/custom");
+        assert_eq!(
+            foreign_probe_url(&d).as_deref(),
+            Some("https://dns.google:8443/custom?name=www.google.com&type=A")
+        );
+        // Plain http servers must not be probed over TLS.
+        let d = server("remote", "http", "http://127.0.0.1:8053/dns-query");
+        assert_eq!(
+            foreign_probe_url(&d).as_deref(),
+            Some("http://127.0.0.1:8053/dns-query?name=www.google.com&type=A")
+        );
+        assert!(foreign_probe_url(&server("remote", "https", "")).is_none());
+
+        // Detour falls back to direct when unset.
+        let mut d = server("remote", "https", "1.1.1.1");
+        assert_eq!(foreign_detour(&d), "direct");
+        d.detour = "proxy".into();
+        assert_eq!(foreign_detour(&d), "proxy");
+        d.detour = "direct".into();
+        assert_eq!(foreign_detour(&d), "direct");
     }
 
     #[test]
