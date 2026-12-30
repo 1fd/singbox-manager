@@ -309,6 +309,11 @@ async function savePerf(): Promise<void> {
 
 const installed = computed(() => status.value?.installed ?? false)
 const active = computed(() => status.value?.active ?? false)
+/** Kernel version with the noisy `sing-box version ` prefix stripped. */
+const versionLabel = computed(() => {
+  const v = (status.value?.version ?? '').replace(/^sing-box\s+version\s+/i, '').trim()
+  return v || (installed.value ? '未知' : '未安装')
+})
 
 const badge = computed(() => {
   const s = status.value
@@ -903,7 +908,7 @@ onUnmounted(() => {
       </div>
       <span class="spacer"></span>
       <div class="page-meta">
-        <span class="page-chip"><span class="page-chip-k">内核版本</span><strong class="mono">{{ status?.version ?? '未知' }}</strong></span>
+        <span class="page-chip"><span class="page-chip-k">内核版本</span><strong class="mono">{{ versionLabel }}</strong></span>
       </div>
       <Button class="btn btn-sm page-refresh" :loading="refreshing" :disabled="refreshing" @click="reloadAll">
         <Icon v-if="!refreshing" name="refresh" :size="14" />
@@ -935,7 +940,7 @@ onUnmounted(() => {
           </div>
           <div class="sys-svc-hero-sub">
             <template v-if="installed">
-              sing-box <span class="mono">{{ status?.version || '未知' }}</span>
+              sing-box <span class="mono">{{ versionLabel }}</span>
               <span class="sys-svc-sep">·</span>
               {{ active ? `已运行 ${uptimeLabel}` : '内核已停止，点击「启动」恢复代理服务' }}
             </template>
@@ -977,7 +982,7 @@ onUnmounted(() => {
         <div class="sys-svc-tile">
           <span class="sys-svc-tile-ico"><Icon name="server" :size="15" /></span>
           <span class="sys-svc-tile-label">内核版本</span>
-          <strong class="sys-svc-tile-val">{{ status?.version || (installed ? '未知' : '未安装') }}</strong>
+          <strong class="sys-svc-tile-val">{{ versionLabel }}</strong>
         </div>
         <div class="sys-svc-tile">
           <span class="sys-svc-tile-ico"><Icon name="clock" :size="15" /></span>
