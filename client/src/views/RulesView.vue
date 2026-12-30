@@ -40,6 +40,7 @@ import {
   fetchPolicy,
   geoStatus,
   installedRuleSets,
+  parseDnsFallbackInput,
   parseDnsForeignInput,
   parseDnsUpstreamInput,
   parseRuleProfile,
@@ -852,6 +853,8 @@ const dnsForeignRows = ref<DnsRow[]>([])
 const dnsSavedList = ref<string[]>([DNS_DEFAULT_SERVER])
 const dnsForeignSavedList = ref<string[]>([DNS_FOREIGN_DEFAULT])
 const dnsFallbackLabel = ref(DNS_DEFAULT_SERVER)
+const dnsFallbackInput = ref(DNS_DEFAULT_SERVER)
+const dnsFallbackIsDefault = ref(true)
 const dnsBusy = ref(false)
 const dnsChecking = ref(false)
 const dnsError = ref('')
@@ -862,7 +865,12 @@ const dnsIsDefault = computed(() => dnsSavedList.value.every((v) => v === DNS_DE
 const dnsForeignIsDefault = computed(() =>
   dnsForeignSavedList.value.every((v) => v === DNS_FOREIGN_DEFAULT),
 )
-const dnsResetDisabled = computed(() => dnsIsDefault.value && dnsForeignIsDefault.value)
+const dnsCustom = computed(
+  () => !dnsIsDefault.value || !dnsForeignIsDefault.value || !dnsFallbackIsDefault.value,
+)
+const dnsResetDisabled = computed(
+  () => dnsIsDefault.value && dnsForeignIsDefault.value && dnsFallbackIsDefault.value,
+)
 
 const dnsBadge = computed<{ label: string; cls: string }>(() => {
   const g = dnsGuard.value
@@ -871,8 +879,7 @@ const dnsBadge = computed<{ label: string; cls: string }>(() => {
   if (custom && g?.active && g.healthy === false) return { label: '主上游无响应', cls: 'warn' }
   if (!dnsForeignIsDefault.value && g?.foreign_degraded) return { label: '国外已切备用', cls: 'warn' }
   if (custom && g?.active && g.healthy === true) return { label: '主上游正常', cls: 'ok' }
-  if (custom) return { label: '自定义上游', cls: 'info' }
-  if (!dnsForeignIsDefault.value) return { label: '自定义国外 DNS', cls: 'info' }
+  if (dnsCustom.value) return { label: '自定义上游', cls: 'info' }
   return { label: '使用默认 DNS', cls: 'info' }
 })
 
@@ -904,6 +911,8 @@ function applyDnsState(p: PolicyConfig): void {
   dnsSavedList.value = view.domestic
   dnsForeignSavedList.value = view.foreignList
   dnsFallbackLabel.value = view.fallback
+  dnsFallbackIsDefault.value = view.fallbackIsDefault
+  dnsFallbackInput.value = view.fallback
   dnsDomesticRows.value = view.domestic.map((v) => newDnsRow(v))
   dnsForeignRows.value = view.foreignList.map((v) => newDnsRow(v))
 }
@@ -917,7 +926,7 @@ async function loadDnsGuard(): Promise<void> {
 }
 
 watch(
-  [dnsDomesticRows, dnsForeignRows],
+  [dnsDomesticRows, dnsForeignRows, dnsFallbackInput],
   () => {
     if (dnsError.value) dnsError.value = ''
   },
@@ -964,6 +973,12 @@ async function saveDnsUpstream(): Promise<void> {
   }
   if (!domesticInputs.length) domesticInputs.push({ kind: 'udp', server: `udp://${DNS_DEFAULT_SERVER}` })
   if (!foreignInputs.length) foreignInputs.push({ kind: 'https', server: DNS_FOREIGN_DEFAULT })
+  const fbParsed = parseDnsFallbackInput(dnsFallbackInput.value)
+  if (!fbParsed.ok) {
+    dnsError.value = `默认 DNS：${fbParsed.error}`
+    document.getElementById('dns-fallback')?.focus()
+    return
+  }
   dnsError.value = ''
   dnsNote.value = ''
   dnsBusy.value = true
@@ -972,7 +987,11 @@ async function saveDnsUpstream(): Promise<void> {
     await ensureRuleSets(profile.value ?? { mode: 'direct', adsBlock: false }, (msg) => {
       dnsNote.value = msg
     })
-    const next = withDnsServers(policy.value, { domestic: domesticInputs, foreign: foreignInputs })
+    const next = withDnsServers(policy.value, {
+      domestic: domesticInputs,
+      foreign: foreignInputs,
+      fallback: { kind: fbParsed.kind, server: fbParsed.server },
+    })
     const { policy: saved, outcome } = await saveAndApply(next, '更新 DNS 上游')
     policy.value = saved
     applyDnsState(saved)
@@ -980,13 +999,13 @@ async function saveDnsUpstream(): Promise<void> {
     if (outcome.ok) {
       const view = dnsUpstreamOf(saved)
       const forLabel = view.foreignList.join('、')
-      if (view.isDefault && view.foreignIsDefault) {
+      if (view.isDefault && view.foreignIsDefault && view.fallbackIsDefault) {
         dnsNote.value = `已恢复默认 DNS ${DNS_DEFAULT_SERVER} 并应用，国外域名走 ${forLabel}`
       } else if (view.isDefault) {
-        dnsNote.value = `已恢复默认国内 DNS ${DNS_DEFAULT_SERVER} 并应用，国外域名走 ${forLabel}`
+        dnsNote.value = `已恢复默认国内 DNS ${DNS_DEFAULT_SERVER} 并应用，国外域名走 ${forLabel}，默认备用 ${view.fallback}`
       } else {
         const count = view.domestic.length > 1 ? `（共 ${view.domestic.length} 个国内 DNS）` : ''
-        dnsNote.value = `主 DNS 上游已设为 ${view.local}${count} 并应用，国外域名走 ${forLabel}`
+        dnsNote.value = `主 DNS 上游已设为 ${view.local}${count} 并应用，国外域名走 ${forLabel}，默认备用 ${view.fallback}`
       }
       toast.success('DNS 上游已保存并应用')
     } else {
@@ -1005,6 +1024,7 @@ async function resetDnsUpstream(): Promise<void> {
   if (dnsBusy.value || !policy.value) return
   dnsDomesticRows.value = [newDnsRow('')]
   dnsForeignRows.value = [newDnsRow('')]
+  dnsFallbackInput.value = ''
   await saveDnsUpstream()
 }
 
@@ -1025,18 +1045,22 @@ async function checkDnsUpstream(): Promise<void> {
     // The guard may have switched `final_dns` / split rules; pick up the policy.
     const prevDom = dnsSavedList.value.slice()
     const prevFor = dnsForeignSavedList.value.slice()
+    const prevFb = dnsFallbackLabel.value
     const domDirty = !rowsMatchSaved(dnsDomesticRows.value, prevDom)
     const forDirty = !rowsMatchSaved(dnsForeignRows.value, prevFor)
+    const fbDirty = dnsFallbackInput.value.trim() !== prevFb
     const p = await fetchPolicy()
     policy.value = p
     const view = dnsUpstreamOf(p)
     dnsSavedList.value = view.domestic
     dnsForeignSavedList.value = view.foreignList
     dnsFallbackLabel.value = view.fallback
+    dnsFallbackIsDefault.value = view.fallbackIsDefault
     // Mirror guard-driven route changes into the inputs only when the user has
     // no unsaved edits, so typed values are not discarded.
     if (!domDirty) dnsDomesticRows.value = view.domestic.map((v) => newDnsRow(v))
     if (!forDirty) dnsForeignRows.value = view.foreignList.map((v) => newDnsRow(v))
+    if (!fbDirty) dnsFallbackInput.value = view.fallback
     if (!g.active && !g.foreign_probe_supported) {
       dnsNote.value = `当前使用默认 DNS ${DNS_DEFAULT_SERVER}，无需检测`
     } else if (g.degraded) {
@@ -1773,18 +1797,21 @@ async function checkDnsUpstream(): Promise<void> {
           </span>
         </div>
 
-        <div class="dns-body">
-          <div class="field dns-group">
-            <div class="dns-group-head">
-              <label class="field-label" for="dns-upstream">国内 DNS（直连）</label>
-              <span class="field-hint">主 DNS 失效时自动切到下一个可用的备用 DNS</span>
+        <div class="dns-grid">
+          <div class="dns-card dns-card-domestic">
+            <div class="dns-card-head">
+              <span class="dns-card-ico"><Icon name="globe" :size="15" /></span>
+              <div class="dns-card-titles">
+                <div class="dns-card-title">国内 DNS <span class="dns-tag">直连</span></div>
+                <div class="dns-card-desc">解析国内域名（geosite-cn），主上游失效时自动切到下一个备用</div>
+              </div>
             </div>
             <div class="dns-list">
               <div v-for="(row, i) in dnsDomesticRows" :key="row.uid" class="dns-row">
                 <InputText
                   :id="i === 0 ? 'dns-upstream' : `dns-upstream-${i + 1}`"
                   v-model="row.value"
-                  :placeholder="i === 0 ? '留空恢复默认 223.5.5.5；如 127.0.0.1:5353' : '备用国内 DNS，如 119.29.29.29'"
+                  :placeholder="i === 0 ? `主 DNS，默认 ${DNS_DEFAULT_SERVER}；如 127.0.0.1:5353` : '备用国内 DNS，如 119.29.29.29'"
                   spellcheck="false"
                   autocomplete="off"
                   :aria-label="`国内 DNS 第 ${i + 1} 项`"
@@ -1811,22 +1838,27 @@ async function checkDnsUpstream(): Promise<void> {
                 <Icon name="plus" :size="13" />
                 添加国内 DNS
               </Button>
-              <span id="dns-upstream-hint" class="field-hint">
-                默认 {{ DNS_DEFAULT_SERVER }}（阿里 DNS），解析国内域名（geosite-cn）；可填本机 OxiDNS / mosdns（如 127.0.0.1:5353），也支持 tcp://、tls://、https://、quic://，最多 {{ MAX_DNS_UPSTREAMS }} 个
-              </span>
+              <span class="dns-count">{{ dnsDomesticRows.length }} / {{ MAX_DNS_UPSTREAMS }}</span>
             </div>
+            <p id="dns-upstream-hint" class="dns-card-hint">
+              默认 {{ DNS_DEFAULT_SERVER }}（阿里 DNS）；可填本机 OxiDNS / mosdns（如 127.0.0.1:5353），支持 udp / tcp / tls / https / quic
+            </p>
           </div>
-          <div class="field dns-group">
-            <div class="dns-group-head">
-              <label class="field-label" for="dns-foreign">国外 DNS（经代理）</label>
-              <span class="field-hint">主 DNS 探测失败时自动切到备用国外 DNS</span>
+
+          <div class="dns-card dns-card-foreign">
+            <div class="dns-card-head">
+              <span class="dns-card-ico"><Icon name="shield" :size="15" /></span>
+              <div class="dns-card-titles">
+                <div class="dns-card-title">国外 DNS <span class="dns-tag">经代理</span></div>
+                <div class="dns-card-desc">经代理组出站解析其余域名，主上游探测失败时自动切到备用国外 DNS</div>
+              </div>
             </div>
             <div class="dns-list">
               <div v-for="(row, i) in dnsForeignRows" :key="row.uid" class="dns-row">
                 <InputText
                   :id="i === 0 ? 'dns-foreign' : `dns-foreign-${i + 1}`"
                   v-model="row.value"
-                  :placeholder="i === 0 ? '留空恢复默认 https://1.1.1.1' : '备用国外 DNS，如 https://8.8.8.8'"
+                  :placeholder="i === 0 ? `主 DNS，默认 ${DNS_FOREIGN_DEFAULT}` : '备用国外 DNS，如 https://8.8.8.8'"
                   spellcheck="false"
                   autocomplete="off"
                   :aria-label="`国外 DNS 第 ${i + 1} 项`"
@@ -1853,16 +1885,53 @@ async function checkDnsUpstream(): Promise<void> {
                 <Icon name="plus" :size="13" />
                 添加国外 DNS
               </Button>
-              <span id="dns-foreign-hint" class="field-hint">
-                默认 {{ DNS_FOREIGN_DEFAULT }}（Cloudflare DoH），经代理组出站解析其余域名，避免 DNS 污染；建议填 IP 形式，如 https://8.8.8.8、tls://8.8.8.8，最多 {{ MAX_DNS_UPSTREAMS }} 个
-              </span>
+              <span class="dns-count">{{ dnsForeignRows.length }} / {{ MAX_DNS_UPSTREAMS }}</span>
             </div>
+            <p id="dns-foreign-hint" class="dns-card-hint">
+              默认 {{ DNS_FOREIGN_DEFAULT }}（Cloudflare DoH），避免 DNS 污染；建议填 IP 形式，如 https://8.8.8.8、tls://8.8.8.8
+            </p>
           </div>
-          <div class="dns-dot-note" role="note">
-            <div class="dns-dot-note-title">
-              <Icon name="lock" :size="14" />
-              为什么国外 DNS 需要「DoT 853 走代理」这条内置规则
+
+          <div class="dns-card dns-card-fallback dns-fallback-box">
+            <div class="dns-card-head">
+              <span class="dns-card-ico"><Icon name="server" :size="15" /></span>
+              <div class="dns-card-titles">
+                <div class="dns-card-title">
+                  默认 DNS（备用）
+                  <span class="badge" :class="dnsGuard?.degraded ? 'warn' : 'ok'">
+                    {{ dnsGuard?.degraded ? '正在接管解析' : '待命' }}
+                  </span>
+                </div>
+                <div class="dns-card-desc">国内 DNS 连续 2 次无响应且没有可用备用时自动接管解析，恢复后自动切回</div>
+              </div>
             </div>
+            <div class="dns-list">
+              <div class="dns-row">
+                <InputText
+                  id="dns-fallback"
+                  v-model="dnsFallbackInput"
+                  :placeholder="`留空恢复默认 ${DNS_DEFAULT_SERVER}；如 119.29.29.29`"
+                  spellcheck="false"
+                  autocomplete="off"
+                  aria-label="默认 DNS（备用）"
+                  :aria-invalid="dnsError ? 'true' : undefined"
+                  :aria-describedby="dnsError ? 'dns-error' : 'dns-fallback-hint'"
+                />
+              </div>
+            </div>
+            <p id="dns-fallback-hint" class="dns-card-hint">
+              解析失败时的最后兜底，必须直连可用；默认 {{ DNS_DEFAULT_SERVER }}，支持 udp / tcp / tls / https / quic，建议填 IP 形式
+            </p>
+          </div>
+        </div>
+
+        <details class="dns-dot-note" role="note" open>
+          <summary>
+            <Icon name="lock" :size="14" />
+            <span>为什么国外 DNS 需要「DoT 853 走代理」这条内置规则</span>
+            <Icon class="dns-dot-note-chevron" name="chevron-down" :size="14" />
+          </summary>
+          <div class="dns-dot-note-body">
             <ul>
               <li>
                 手机 / 电脑开启「私人 DNS（DNS over TLS，简称 DoT）」后，系统或 App 会把解析请求直接发往目标 DNS 的
@@ -1885,17 +1954,7 @@ async function checkDnsUpstream(): Promise<void> {
               </li>
             </ul>
           </div>
-          <div class="field">
-            <span class="field-label">默认 DNS（备用）</span>
-            <div class="dns-fallback-box">
-              <span class="mono">{{ dnsFallbackLabel }}</span>
-              <span class="badge" :class="dnsGuard?.degraded ? 'warn' : 'ok'">
-                {{ dnsGuard?.degraded ? '正在接管解析' : '待命' }}
-              </span>
-            </div>
-            <span class="field-hint">国内 DNS 连续 2 次无响应且没有可用备用 DNS 时自动切到这里（国外 DNS 不受影响），恢复后自动切回，避免整个设备解析失败</span>
-          </div>
-        </div>
+        </details>
 
         <div v-if="dnsError" id="dns-error" class="field-error" role="alert" style="margin-top: 10px">{{ dnsError }}</div>
         <div v-if="dnsNote" class="field-hint dns-note" role="status" aria-live="polite">{{ dnsNote }}</div>
@@ -1925,8 +1984,15 @@ async function checkDnsUpstream(): Promise<void> {
           <span v-if="dnsGuardMeta" class="field-hint">{{ dnsGuardMeta }}</span>
         </div>
         <div class="dns-meta">
-          当前保存的上游 国内 <span class="mono">{{ dnsSavedList.join('、') }}</span> · 国外 <span class="mono">{{ dnsForeignSavedList.join('、') }}</span>
-          · 国内域名（geosite-cn）走国内 DNS，其余域名走国外 DNS；切换由面板后台完成（每 10 秒探测一次，UDP / TCP 国内上游与 DoH 国外上游支持自动检测）
+          <div class="dns-meta-row">
+            <span class="dns-meta-k">已保存上游</span>
+            国内 <span class="mono">{{ dnsSavedList.join('、') }}</span>
+            <span class="dns-meta-sep">·</span> 国外 <span class="mono">{{ dnsForeignSavedList.join('、') }}</span>
+            <span class="dns-meta-sep">·</span> 默认备用 <span class="mono">{{ dnsFallbackLabel }}</span>
+          </div>
+          <div class="dns-meta-row dns-meta-sub">
+            国内域名（geosite-cn）走国内 DNS，其余域名走国外 DNS；切换由面板后台完成（每 10 秒探测一次，UDP / TCP 国内上游与 DoH 国外上游支持自动检测）
+          </div>
         </div>
       </section>
     </template>

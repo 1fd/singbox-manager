@@ -321,10 +321,13 @@ const badge = computed(() => {
 const uptimeLabel = computed(() => {
   const s = status.value?.uptime_secs
   if (!s || s <= 0) return '—'
-  const h = Math.floor(s / 3600)
+  const d = Math.floor(s / 86400)
+  const h = Math.floor((s % 86400) / 3600)
   const m = Math.floor((s % 3600) / 60)
+  if (d > 0) return `${d} 天 ${h} 小时`
   if (h > 0) return `${h} 小时 ${m} 分钟`
-  return `${m} 分钟`
+  if (m > 0) return `${m} 分钟`
+  return `${Math.floor(s)} 秒`
 })
 
 async function serviceAct(kind: 'start' | 'stop' | 'restart'): Promise<void> {
@@ -913,81 +916,106 @@ onUnmounted(() => {
     <section class="panel sys-service-panel">
       <div class="panel-head">
         <span class="panel-title">服务状态</span>
+        <span class="panel-sub">sing-box 内核运行情况与启停控制</span>
         <span class="spacer"></span>
         <span class="badge" :class="badge.tone">
           <span class="dot" :class="badge.tone === 'ok' ? 'ok' : badge.tone === 'bad' ? 'bad' : ''"></span>
           {{ badge.label }}
         </span>
       </div>
-      <div class="status-meta sys-stats">
-        <div class="sys-stat">
-          <span class="sys-stat-ico"><Icon name="server" :size="15" /></span>
-          <div class="sys-stat-body">
-            <span class="muted">内核版本</span>
-            <strong>{{ status?.version || (installed ? '未知' : '未安装') }}</strong>
-          </div>
-        </div>
-        <div class="sys-stat">
-          <span class="sys-stat-ico"><Icon name="clock" :size="15" /></span>
-          <div class="sys-stat-body">
-            <span class="muted">运行时长</span>
-            <strong>{{ active ? uptimeLabel : '—' }}</strong>
-          </div>
-        </div>
-        <div class="sys-stat">
-          <span class="sys-stat-ico"><Icon name="gauge" :size="15" /></span>
-          <div class="sys-stat-body">
-            <span class="muted">运行状态</span>
+
+      <div class="sys-svc-hero" :class="`is-${runState.tone}`">
+        <span class="sys-svc-orb"><Icon :name="active ? 'play' : 'stop'" :size="18" /></span>
+        <div class="sys-svc-hero-body">
+          <div class="sys-svc-state">
             <strong class="sys-run-val" :class="`is-${runState.tone}`" :title="runState.title">
               <span class="sys-run-dot"></span>{{ runState.label }}
             </strong>
+            <span v-if="status?.pid" class="sys-svc-pid mono">PID {{ status.pid }}</span>
+          </div>
+          <div class="sys-svc-hero-sub">
+            <template v-if="installed">
+              sing-box <span class="mono">{{ status?.version || '未知' }}</span>
+              <span class="sys-svc-sep">·</span>
+              {{ active ? `已运行 ${uptimeLabel}` : '内核已停止，点击「启动」恢复代理服务' }}
+            </template>
+            <template v-else>尚未安装 sing-box 内核，请先完成后端安装</template>
           </div>
         </div>
-        <div class="sys-stat">
-          <span class="sys-stat-ico"><Icon name="proxy" :size="15" /></span>
-          <div class="sys-stat-body">
-            <span class="muted">代理端口</span>
-            <strong class="mono">{{ portLabel }}</strong>
-          </div>
-        </div>
-        <div class="sys-stat sys-stat-mem">
-          <span class="sys-stat-ico"><Icon name="memory" :size="15" /></span>
-          <div class="sys-stat-body">
-            <span class="muted">内存占用</span>
-            <strong>{{ network?.host?.mem_total ? `${memPercent}%` : '—' }}</strong>
-            <span class="sys-stat-sub" :title="`内核进程内存 ${kernelMemLabel}`">{{ memDetail }} · 内核 {{ kernelMemLabel }}</span>
-          </div>
+        <div class="row sys-service-actions">
+          <Button
+            class="btn btn-primary"
+            :loading="acting === 'start'"
+            :disabled="!!acting || upgrading || !installed || active"
+            @click="serviceAct('start')"
+          >
+            <Icon v-if="acting !== 'start'" name="play" :size="13" />
+            启动
+          </Button>
+          <Button
+            class="btn"
+            :loading="acting === 'stop'"
+            :disabled="!!acting || upgrading || !installed || !active"
+            @click="serviceAct('stop')"
+          >
+            <Icon v-if="acting !== 'stop'" name="stop" :size="13" />
+            停止
+          </Button>
+          <Button
+            class="btn"
+            :loading="acting === 'restart'"
+            :disabled="!!acting || upgrading || !installed"
+            @click="serviceAct('restart')"
+          >
+            <Icon v-if="acting !== 'restart'" name="refresh" :size="13" />
+            重启
+          </Button>
         </div>
       </div>
-      <div class="row sys-service-actions">
-        <Button
-          class="btn btn-primary"
-          :loading="acting === 'start'"
-          :disabled="!!acting || upgrading || !installed || active"
-          @click="serviceAct('start')"
-        >
-          <Icon v-if="acting !== 'start'" name="play" :size="13" />
-          启动
-        </Button>
-        <Button
-          class="btn"
-          :loading="acting === 'stop'"
-          :disabled="!!acting || upgrading || !installed || !active"
-          @click="serviceAct('stop')"
-        >
-          <Icon v-if="acting !== 'stop'" name="stop" :size="13" />
-          停止
-        </Button>
-        <Button
-          class="btn"
-          :loading="acting === 'restart'"
-          :disabled="!!acting || upgrading || !installed"
-          @click="serviceAct('restart')"
-        >
-          <Icon v-if="acting !== 'restart'" name="refresh" :size="13" />
-          重启
-        </Button>
+
+      <div class="sys-svc-grid">
+        <div class="sys-svc-tile">
+          <span class="sys-svc-tile-ico"><Icon name="server" :size="15" /></span>
+          <span class="sys-svc-tile-label">内核版本</span>
+          <strong class="sys-svc-tile-val">{{ status?.version || (installed ? '未知' : '未安装') }}</strong>
+        </div>
+        <div class="sys-svc-tile">
+          <span class="sys-svc-tile-ico"><Icon name="clock" :size="15" /></span>
+          <span class="sys-svc-tile-label">运行时长</span>
+          <strong class="sys-svc-tile-val">{{ active ? uptimeLabel : '—' }}</strong>
+        </div>
+        <div class="sys-svc-tile">
+          <span class="sys-svc-tile-ico"><Icon name="proxy" :size="15" /></span>
+          <span class="sys-svc-tile-label">代理端口</span>
+          <strong class="sys-svc-tile-val mono">{{ portLabel }}</strong>
+        </div>
+        <div class="sys-svc-tile">
+          <span class="sys-svc-tile-ico"><Icon name="memory" :size="15" /></span>
+          <span class="sys-svc-tile-label">内核内存</span>
+          <strong class="sys-svc-tile-val">{{ kernelMemLabel }}</strong>
+        </div>
       </div>
+
+      <div class="sys-mem-strip">
+        <span class="sys-mem-label"><Icon name="memory" :size="13" /> 主机内存</span>
+        <div
+          class="sys-mem-bar"
+          role="progressbar"
+          aria-label="主机内存占用"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          :aria-valuenow="network?.host?.mem_total ? memPercent : 0"
+        >
+          <span
+            class="sys-mem-fill"
+            :class="{ warn: memPercent >= 75 && memPercent < 90, bad: memPercent >= 90 }"
+            :style="{ width: `${network?.host?.mem_total ? memPercent : 0}%` }"
+          ></span>
+        </div>
+        <span class="sys-mem-pct">{{ network?.host?.mem_total ? `${memPercent}%` : '—' }}</span>
+        <span class="sys-mem-detail">{{ memDetail }}</span>
+      </div>
+
       <div v-if="!installed" class="alert warn" style="margin-top: 12px">
         尚未安装 sing-box 内核，请先在后端完成安装。
       </div>

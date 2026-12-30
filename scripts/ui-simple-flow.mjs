@@ -415,7 +415,9 @@ try {
   await waitFor(`!!document.querySelector('.kernel-update') && !!document.querySelector('.wp-panel .wp-thumb') && !!document.querySelector('.fw-panel') && !!document.querySelector('.sys-basic-panel #listen-port') && !!document.querySelector('.sys-pwd-panel')`, 'system panels')
   const sys = await evaluate(`JSON.stringify({
     buttons: [...document.querySelectorAll('.btn')].map((b) => b.textContent.trim()),
-    statusMeta: [...document.querySelectorAll('.sys-service-panel .status-meta strong')].map((s) => s.textContent.trim()),
+    statusMeta: [...document.querySelectorAll('.sys-service-panel .sys-svc-tile strong')].map((s) => s.textContent.trim()),
+    runState: document.querySelector('.sys-service-panel .sys-run-val')?.textContent.trim() ?? '',
+    hasMemStrip: !!document.querySelector('.sys-service-panel .sys-mem-strip'),
     hasService: !!document.querySelector('.sys-service-panel'),
     hasKernel: !!document.querySelector('.kernel-update'),
     hasFw: !!document.querySelector('.fw-panel'),
@@ -430,7 +432,7 @@ try {
   check('系统设置页包含修改密码', s.hasPwd === true)
   check('系统设置页透明代理含四种方式', s.fwModes.join(',') === '关闭,TUN,TPROXY,重定向', JSON.stringify(s.fwModes))
   check('系统设置页服务操作按钮齐全', ['启动', '停止', '重启'].every((b) => s.buttons.includes(b)), JSON.stringify(s.buttons))
-  check('系统设置页显示内核版本 / 运行时长 / 运行状态 / 代理端口 / 内存占用', s.statusMeta.length === 5 && s.statusMeta.every((x) => x && x !== '—') && s.statusMeta.includes('运行中'), JSON.stringify(s.statusMeta))
+  check('系统设置页显示运行状态 / 内核版本 / 运行时长 / 代理端口 / 内核内存 / 主机内存', s.runState.includes('运行中') && s.statusMeta.length === 4 && s.statusMeta.every((x) => x && x !== '—') && s.hasMemStrip, JSON.stringify({ run: s.runState, meta: s.statusMeta, mem: s.hasMemStrip }))
   check('系统设置页包含基础设置', s.hasBasic === true)
   await setInput('listen-port', '7891')
   await toggleSwitch('监听 0.0.0.0', true)

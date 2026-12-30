@@ -584,7 +584,7 @@ try {
   await waitFor(`document.querySelector('.kernel-update .field-hint[role=status]')?.textContent.includes('内核已升级到 v1.12.3')`, 'downgrade task', 40000)
   await sleep(800)
   let st = (await api('/api/v1/status')).body
-  const verShown = await evaluate(`document.querySelector('.status-meta strong')?.textContent.trim() ?? ''`)
+  const verShown = await evaluate(`document.querySelector('.sys-service-panel .sys-svc-tile strong')?.textContent.trim() ?? ''`)
   check('内核升级界面：任务完成且状态更新为 v1.12.3', st.version === 'v1.12.3' && verShown === 'v1.12.3', `status=${st.version} shown=${verShown}`)
 
   await pickSelect('kernel-version', 'v1.12.4')

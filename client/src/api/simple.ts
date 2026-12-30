@@ -560,6 +560,8 @@ export interface DnsUpstreamView {
   isDefault: boolean
   /** Formatted fallback server, e.g. `223.5.5.5`. */
   fallback: string
+  /** True when the fallback server is the built-in default (`udp 223.5.5.5`). */
+  fallbackIsDefault: boolean
   /** Formatted primary foreign upstream, e.g. `https://1.1.1.1`. */
   foreign: string
   /** True when every foreign upstream is the built-in default. */
@@ -616,6 +618,7 @@ export function dnsUpstreamOf(policy: PolicyConfig): DnsUpstreamView {
     local: local ? formatDnsServer(local) : DNS_DEFAULT_SERVER,
     isDefault: dom.length === 0 || dom.every(isDefaultDnsServer),
     fallback: fallback ? formatDnsServer(fallback) : DNS_DEFAULT_SERVER,
+    fallbackIsDefault: !fallback || isDefaultDnsServer(fallback),
     foreign: remote ? formatDnsServer(remote) : DNS_FOREIGN_DEFAULT,
     foreignIsDefault: foreign.length === 0 || foreign.every(isDefaultForeignDnsServer),
     domestic: domestic.length ? domestic : [DNS_DEFAULT_SERVER],
@@ -700,6 +703,13 @@ export function parseDnsForeignInput(raw: string): DnsUpstreamParse {
   return parseDnsUpstreamInput(raw)
 }
 
+/** Parse the 「默认 DNS（备用）」 field: blank restores the built-in plain
+ *  `udp 223.5.5.5` fallback used when every domestic upstream is down. */
+export function parseDnsFallbackInput(raw: string): DnsUpstreamParse {
+  if (!raw.trim()) return { ok: true, kind: 'udp', server: `udp://${DNS_DEFAULT_SERVER}` }
+  return parseDnsUpstreamInput(raw)
+}
+
 export interface DnsUpstreamInput {
   kind: string
   server: string
@@ -729,12 +739,17 @@ export const MAX_DNS_UPSTREAMS = 5
 
 /** Apply both split-DNS upstream lists: domestic servers become `local`,
  *  `local-2`… (direct) and foreign servers become `remote`, `remote-2`…
- *  (always detoured through the proxy group). `final_dns` resets to `local`
- *  and the split rules point at `local` / `remote`; the DNS guard fails over
- *  between the backups automatically. */
+ *  (always detoured through the proxy group). The optional `fallback` updates
+ *  the `default` server the guard falls back to when every domestic upstream
+ *  dies. `final_dns` resets to `local` and the split rules point at `local` /
+ *  `remote`; the DNS guard fails over between the backups automatically. */
 export function withDnsServers(
   policy: PolicyConfig,
-  input: { domestic: DnsUpstreamInput[]; foreign: DnsUpstreamInput[] },
+  input: {
+    domestic: DnsUpstreamInput[]
+    foreign: DnsUpstreamInput[]
+    fallback?: DnsUpstreamInput
+  },
 ): PolicyConfig {
   const next = normalizePolicy(policy)
   const domestic = input.domestic.slice(0, MAX_DNS_UPSTREAMS)
@@ -769,6 +784,21 @@ export function withDnsServers(
   const others = next.dns.servers.filter(
     (s) => !isDomesticDnsTag(s.tag) && !isForeignDnsTag(s.tag),
   )
+  if (input.fallback) {
+    const fb = input.fallback
+    const plainDefault = fb.kind === 'udp' && fb.server === `udp://${DNS_DEFAULT_SERVER}`
+    let def = others.find((s) => s.tag === DNS_DEFAULT_TAG)
+    if (!def) {
+      def = { tag: DNS_DEFAULT_TAG, type: 'udp', server: DNS_DEFAULT_SERVER, detour: '' }
+      others.unshift(def)
+    }
+    def.type = fb.kind
+    def.server = plainDefault ? DNS_DEFAULT_SERVER : fb.server
+    def.detour = ''
+    delete def.extra
+    delete def.domain_strategy
+    delete def.domain_resolver
+  }
   next.dns.servers = [...domServers, ...others, ...forServers]
   next.dns.final_dns = DNS_LOCAL_TAG
   for (const r of next.dns.rules) {
